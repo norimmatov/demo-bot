@@ -112,7 +112,7 @@ async function showHome(ctx) {
     `🛠 ADMIN PANEL\n\n📦 Faol buyurtmalar: ${active}\n\nKerakli bo‘limni tanlang:`,
     Markup.inlineKeyboard([
       [B("📦 Buyurtmalar", "a:orders:active"), B("📊 Statistika", "a:stats")],
-      [B("🍽 Taomlar", "a:menu"), B("📂 Bo‘limlar", "a:cats")],
+      [B("💧 Atirlar", "a:menu"), B("📂 Bo‘limlar", "a:cats")],
       [B("⚙️ Sozlamalar", "a:set")],
     ])
   );
@@ -205,7 +205,7 @@ async function showMenuCats(ctx) {
   }
   rows.push([B("⬅️ Panel", "a:home")]);
 
-  return render(ctx, "🍽 TAOMLAR\n\nBo‘limni tanlang:", Markup.inlineKeyboard(rows));
+  return render(ctx, "💧 ATIRLAR\n\nBo‘limni tanlang:", Markup.inlineKeyboard(rows));
 }
 
 async function showCatItems(ctx, cid) {
@@ -216,7 +216,7 @@ async function showCatItems(ctx, cid) {
   const rows = items.map((i) => [
     B(`${i.available ? "" : "🔴 "}${i.name} — ${fmt(i.price)}`, `a:i:${i.id}`),
   ]);
-  rows.push([B("➕ Taom qo‘shish", `a:ia:${cat.cid}`)]);
+  rows.push([B("➕ Atir qoʻshish qo‘shish", `a:ia:${cat.cid}`)]);
   rows.push([B("⬅️ Bo‘limlar", "a:menu")]);
 
   return render(
@@ -279,7 +279,7 @@ async function showCat(ctx, cid) {
 
   return render(
     ctx,
-    `📂 ${cat.name}\n\nTaomlar soni: ${n}`,
+    `📂 ${cat.name}\n\nAtirlar soni: ${n}`,
     Markup.inlineKeyboard([
       [B("✏️ Nomini o‘zgartirish", `a:cr:${cat.cid}`)],
       [B("🗑 Bo‘limni o‘chirish", `a:cd:${cat.cid}`)],
@@ -411,12 +411,12 @@ function setupAdminHandlers(bot) {
 
         case "ie": {
           const item = await db.getItem(p1);
-          if (!item) return ack(ctx, "Taom topilmadi", true);
+          if (!item) return ack(ctx, "Atir topilmadi", true);
           await ack(ctx);
           const map = {
-            n: ["EDIT_NAME", "Taomning yangi nomini kiriting:"],
-            p: ["EDIT_PRICE", "Taomning yangi narxini kiriting (masalan: 25000):"],
-            f: ["EDIT_PHOTO", "Taomning yangi rasmini yuboring 🖼"],
+            n: ["EDIT_NAME", "Atirning yangi nomini kiriting:"],
+            p: ["EDIT_PRICE", "Atirning yangi narxini kiriting (masalan: 25000):"],
+            f: ["EDIT_PHOTO", "Atirning yangi rasmini yuboring 🖼"],
           };
           const [step, prompt] = map[p2] || map.n;
           states.set(uid, { step, id: p1 });
@@ -425,7 +425,7 @@ function setupAdminHandlers(bot) {
 
         case "it": {
           const item = await db.getItem(p1);
-          if (!item) return ack(ctx, "Taom topilmadi", true);
+          if (!item) return ack(ctx, "Atir topilmadi", true);
           await db.updateMenuItem(p1, { available: !item.available });
           await ack(ctx, item.available ? "Tugadi deb belgilandi 🔴" : "Mavjud qilindi 🟢");
           return showItem(ctx, p1);
@@ -433,11 +433,11 @@ function setupAdminHandlers(bot) {
 
         case "id": {
           const item = await db.getItem(p1);
-          if (!item) return ack(ctx, "Taom topilmadi", true);
+          if (!item) return ack(ctx, "Atir topilmadi", true);
           await ack(ctx);
           return render(
             ctx,
-            `🗑 "${item.name}" taomini o‘chirasizmi?\nBu amalni qaytarib bo‘lmaydi.`,
+            `🗑 "${item.name}" atirni o‘chirasizmi?\nBu amalni qaytarib bo‘lmaydi.`,
             Markup.inlineKeyboard([
               [B("✅ Ha, o‘chirish", `a:idc:${p1}`)],
               [B("⬅️ Yo‘q", `a:i:${p1}`)],
@@ -448,7 +448,7 @@ function setupAdminHandlers(bot) {
         case "idc": {
           const item = await db.getItem(p1);
           await db.deleteMenuItem(p1);
-          await ack(ctx, "Taom o‘chirildi ✅");
+          await ack(ctx, "Atir o‘chirildi ✅");
           const cat = item && (await db.getCategoryByName(item.category));
           return cat ? showCatItems(ctx, cat.cid) : showMenuCats(ctx);
         }

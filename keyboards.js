@@ -2,7 +2,7 @@ const { Markup } = require("telegraf");
 const { isAdmin } = require("./helpers");
 
 const BTN = {
-  MENU: "🍽 Menyu",
+  MENU: " Menyu",
   CART: "🛒 Savat",
   ORDERS: "📦 Buyurtmalarim",
   INFO: "📞 Aloqa",

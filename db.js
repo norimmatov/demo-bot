@@ -174,11 +174,7 @@ async function seedIfFirstRun() {
     (await MenuItem.countDocuments({ restaurantId: R })) > 0;
 
   if (!hasData) {
-    const seed = [
-      ["☕ Ichimliklar", [["Americano", 18000], ["Cappuccino", 22000]]],
-      ["🍰 Shirinliklar", [["Cheesecake", 25000]]],
-      ["🍔 Taomlar", [["Burger", 35000]]],
-    ];
+    const seed = [];
 
     let sort = 0;
     for (const [catName, items] of seed) {

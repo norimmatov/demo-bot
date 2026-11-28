@@ -1,10 +1,10 @@
 require("dotenv").config();
 
-const restaurantId = process.env.RESTAURANT_ID;
+const restaurantId = process.env.SHOP_ID || process.env.RESTAURANT_ID;
 
 if (!restaurantId || !restaurantId.trim()) {
   throw new Error(
-    "RESTAURANT_ID Environment Variables ichida ko'rsatilishi shart"
+    "SHOP_ID Environment Variables ichida ko'rsatilishi shart (masalan: parfum1)"
   );
 }
 
@@ -30,11 +30,10 @@ module.exports = {
 
   RESTAURANT_ID: restaurantId.trim(),
 
-  CAFE_NAME: process.env.CAFE_NAME || "Kafe",
+  SHOP_NAME: process.env.SHOP_NAME || "Parfumeriya",
 
-  CAFE_INFO:
-    process.env.CAFE_INFO ||
-    "📍 Manzil kiritilmagan\n📞 Telefon kiritilmagan\n🕙 Ish vaqti kiritilmagan",
+  // Render'da "\n" yozilsa ham qator ko'chadi
+  SHOP_INFO: (process.env.SHOP_INFO || "📍 Manzil kiritilmagan\n📞 Telefon kiritilmagan\n🕙 Ish vaqti kiritilmagan").replace(/\\n/g, "\n"),
 
   // Standart qiymatlar. Admin paneldagi "Sozlamalar" ularni bazada o'zgartiradi.
   DELIVERY_FEE: num(process.env.DELIVERY_FEE, 0),
@@ -42,7 +41,7 @@ module.exports = {
   MIN_ORDER: num(process.env.MIN_ORDER, 0),
 
   // Chekda "Karta orqali" to'lovda ko'rsatiladi (masalan: 8600 **** **** 1234, Ism Familiya)
-  CARD_INFO: process.env.CARD_INFO || "",
+  CARD_INFO: (process.env.CARD_INFO || "").replace(/\\n/g, "\n"),
 
   // Render RENDER_EXTERNAL_URL ni o'zi beradi. Mahalliy ishga tushirishda USE_POLLING=1 qo'ying.
   WEBHOOK_URL: process.env.WEBHOOK_URL || process.env.RENDER_EXTERNAL_URL || "",

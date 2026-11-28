@@ -6,7 +6,7 @@ const isAdmin = (id) => cfg.ADMIN_IDS.includes(Number(id));
 
 const STATUS = {
   accepted: { icon: "🟡", label: "Qabul qilindi" },
-  preparing: { icon: "👨‍🍳", label: "Tayyorlanmoqda" },
+  preparing: { icon: "👌", label: "Tayyorlanmoqda" },
   on_the_way: { icon: "🚚", label: "Yo‘lda" },
   delivered: { icon: "✅", label: "Yetkazildi" },
   cancelled: { icon: "❌", label: "Bekor qilindi" },
@@ -85,7 +85,7 @@ function buildReceipt(order, { admin = false } = {}) {
   out.push("🛒 BUYURTMA TARKIBI:");
   out.push(itemLines(order));
   out.push("");
-  out.push(`🍽 Taomlar: ${fmt(sub)}`);
+  out.push(`💧 ATIRLAR: ${fmt(sub)}`);
   out.push(`🚚 Yetkazib berish: ${fee > 0 ? fmt(fee) : "Bepul"}`);
   out.push(LINE);
   out.push(`💰 JAMI: ${fmt(order.total)}`);

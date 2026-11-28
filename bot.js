@@ -62,7 +62,7 @@ async function cartInfo(uid) {
     const item = map.get(id);
 
     if (!item || !item.available) {
-      removed.push(item ? item.name : "O‘chirilgan taom");
+      removed.push(item ? item.name : "O‘chirilgan atir");
       delete cart[id];
       continue;
     }
@@ -98,14 +98,14 @@ const deliveryText = (info) => (info.delivery > 0 ? fmt(info.delivery) : "Bepul"
 async function showCart(ctx) {
   const info = await cartInfo(ctx.from.id);
   const note = info.removed.length
-    ? `⚠️ Mavjud bo‘lmagan taomlar savatdan olib tashlandi: ${info.removed.join(", ")}\n\n`
+    ? `⚠️ Mavjud bo‘lmagan atirlar savatdan olib tashlandi: ${info.removed.join(", ")}\n\n`
     : "";
 
   if (info.empty) {
     return render(
       ctx,
       `${note}Savat hozircha bo‘sh 🙂`,
-      Markup.inlineKeyboard([[Markup.button.callback("🍽 Menyuga o‘tish", "menu")]])
+      Markup.inlineKeyboard([[Markup.button.callback("Menyuga o‘tish", "menu")]])
     );
   }
 
@@ -118,7 +118,7 @@ async function showCart(ctx) {
   const text =
     `${note}🛒 SAVATINGIZ\n\n${linesText(info.list)}\n\n` +
     `━━━━━━━━━━━━━━\n` +
-    `🍽 Taomlar: ${fmt(info.subtotal)}\n` +
+    `💧 Atirlar: ${fmt(info.subtotal)}\n` +
     `🚚 Yetkazib berish: ${deliveryText(info)}${hint}\n` +
     `💰 Jami: ${fmt(info.total)}`;
 
@@ -133,7 +133,7 @@ async function showCart(ctx) {
   rows.push([Markup.button.callback("✅ Buyurtma berish", "order")]);
   rows.push([
     Markup.button.callback("🗑 Tozalash", "clear"),
-    Markup.button.callback("🍽 Menyu", "menu"),
+    Markup.button.callback(" Menyu", "menu"),
   ]);
 
   return render(ctx, text, Markup.inlineKeyboard(rows));
@@ -183,7 +183,7 @@ async function showCategory(ctx, cid) {
 }
 
 const cardText = (item) =>
-  `🍽 ${item.name}\n\n💰 Narxi: ${fmt(item.price)}` +
+  ` ${item.name}\n\n💰 Narxi: ${fmt(item.price)}` +
   (item.available ? "" : "\n\n❌ Hozircha mavjud emas");
 
 function cardKeyboard(item, qty, cid) {
@@ -303,8 +303,8 @@ bot.action(/^(inc|dec):([^:]+):(i|c)$/, async (ctx) => {
   const item = await db.getItem(id);
 
   if (op === "inc") {
-    if (!item) return ack(ctx, "Taom topilmadi!");
-    if (!item.available) return ack(ctx, "Bu taom hozircha tugagan ❌", true);
+    if (!item) return ack(ctx, "Atir topilmadi!");
+    if (!item.available) return ack(ctx, "Bu atir hozircha tugagan ❌", true);
     if ((cart[id] || 0) >= MAX_QTY) return ack(ctx, `Maksimum ${MAX_QTY} ta`);
     cart[id] = (cart[id] || 0) + 1;
   } else {
@@ -348,7 +348,8 @@ bot.action("order", async (ctx) => {
   await ack(ctx);
 
   if (info.removed.length) {
-    await ctx.reply(`⚠️ Mavjud bo‘lmagan taomlar savatdan olib tashlandi: ${info.removed.join(", ")}`);
+    await ctx.reply(`⚠️ Mavjud bo‘lmagan atirlar
+    savatdan olib tashlandi: ${info.removed.join(", ")}`);
   }
 
   const last = await db.getLastOrder(uid);
@@ -503,7 +504,7 @@ async function showSummary(ctx, uid, state, prefix = "") {
     `${prefix}📋 BUYURTMANI TEKSHIRING\n\n` +
     `${linesText(info.list)}\n\n` +
     `━━━━━━━━━━━━━━\n` +
-    `🍽 Taomlar: ${fmt(info.subtotal)}\n` +
+    `💧 Atirlar: ${fmt(info.subtotal)}\n` +
     `🚚 Yetkazib berish: ${deliveryText(info)}\n` +
     `💰 Jami: ${fmt(info.total)}\n` +
     `━━━━━━━━━━━━━━\n` +

@@ -6,14 +6,40 @@ const isAdmin = (id) => cfg.ADMIN_IDS.includes(Number(id));
 
 const STATUS = {
   accepted: { icon: "🟡", label: "Qabul qilindi" },
-  preparing: { icon: "📦", label: "Tayyorlanmoqda" },
-  on_the_way: { icon: "🚚", label: "Yo‘lda" },
+  preparing: { icon: "👨‍🍳", label: "Tayyorlanmoqda" },
+  on_the_way: { icon: "🛵", label: "Yo‘lda" },
   delivered: { icon: "✅", label: "Yetkazildi" },
   cancelled: { icon: "❌", label: "Bekor qilindi" },
 };
 
 const FLOW = ["accepted", "preparing", "on_the_way", "delivered"];
 const ACTIVE = ["accepted", "preparing", "on_the_way"];
+
+const BRANCHES = {
+  sogdiana: {
+    id: "sogdiana",
+    title: "1-filial: Sogdiana",
+    short: "Sogdiana",
+    address: "Mo‘ljal: Med kolledj, Sogdiana-A, 21",
+    phone: "+998 91 559 74 00",
+  },
+  selxoz: {
+    id: "selxoz",
+    title: "2-filial: Selxoz",
+    short: "Selxoz",
+    address: "Nodirabegim ko‘chasi, 6",
+    phone: "+998 91 557 74 00",
+  },
+  vogzal: {
+    id: "vogzal",
+    title: "3-filial: Vogzal",
+    short: "Vogzal",
+    address: "Abu Rayhon Beruniy ko‘chasi, 7",
+    phone: "+998 97 921 74 00",
+  },
+};
+
+const getBranch = (branchId) => BRANCHES[branchId] || BRANCHES.sogdiana;
 
 const formatDate = (d) =>
   new Date(d).toLocaleString("ru-RU", {
@@ -32,7 +58,7 @@ const formatTime = (d) =>
     minute: "2-digit",
   });
 
-// Toshkent vaqti bo'yicha kun boshi (UTC+5, yozgi vaqt yo'q)
+// Toshkent vaqti bo'yicha kun boshi (UTC+5)
 function startOfDay(daysAgo = 0) {
   const OFFSET = 5 * 3600 * 1000;
   const local = new Date(Date.now() + OFFSET);
@@ -60,79 +86,53 @@ function itemLines(order) {
   return order.itemsText || "";
 }
 
-// "Erkaklar", "Women", "Унисекс" ... -> "erkak" | "ayol" | "unisex" | null
-function genderKeyword(t) {
-  const n = String(t || "").toLowerCase();
-  if (/unisex|унисекс/.test(n)) return "unisex";
-  if (/ayol|women|woman|female|жен/.test(n)) return "ayol";
-  if (/erkak|\bmen\b|\bmale\b|муж/.test(n)) return "erkak";
-  return null;
-}
-
-// ---- Sotuv variantlari: surtiladigan (2/3/7 gr), sepiladigan (5/10/30 gr), original flakon ----
-const VARIANTS = [
-  { k: "r2", g: 2, icon: "🔸", short: "Surt. 2gr", label: "Surtiladigan 2 gr" },
-  { k: "r3", g: 3, icon: "🔸", short: "Surt. 3gr", label: "Surtiladigan 3 gr" },
-  { k: "r7", g: 7, icon: "🔸", short: "Surt. 7gr", label: "Surtiladigan 7 gr" },
-  { k: "s5", g: 5, icon: "💨", short: "Sepil. 5gr", label: "Sepiladigan 5 gr" },
-  { k: "s10", g: 10, icon: "💨", short: "Sepil. 10gr", label: "Sepiladigan 10 gr" },
-  { k: "s30", g: 30, icon: "💨", short: "Sepil. 30gr", label: "Sepiladigan 30 gr" },
-  { k: "o", g: 0, icon: "🧴", short: "Original", label: "Original flakon" },
-];
-const VARIANT_BY_GRAM = { 2: "r2", 3: "r3", 7: "r7", 5: "s5", 10: "s10", 30: "s30" };
-
-// Aniq narx bo'lsa shu; bo'lmasa "1 gramm narxi × gramm"; original uchun item.price
-function variantPrice(item, k) {
-  if (k === "o") return item.price > 0 ? item.price : 0;
-  const v = VARIANTS.find((x) => x.k === k);
-  if (!v) return 0;
-  const explicit = item.vp && item.vp[k];
-  if (explicit > 0) return explicit;
-  return item.gramPrice > 0 ? item.gramPrice * v.g : 0;
-}
-
-const itemVariants = (item) =>
-  VARIANTS.map((v) => ({ ...v, price: variantPrice(item, v.k) })).filter((v) => v.price > 0);
-
-const variantLabel = (item, k) => {
-  const v = VARIANTS.find((x) => x.k === k) || VARIANTS[VARIANTS.length - 1];
-  return k === "o" && item.volume ? `${v.label} (${item.volume} ml)` : v.label;
-};
-
 const num = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
 
-// Ro'yxatdagi tugma uchun: "40 000 so‘mdan"
+// Taom variantlari: [{ label, price }]
+function itemVariants(item) {
+  return Array.isArray(item.variants)
+    ? item.variants.filter((v) => v && v.label && Number(v.price) > 0)
+    : [];
+}
+
 const priceTag = (item) => {
   const vs = itemVariants(item);
   if (!vs.length) return "narx yo‘q";
-  return fmt(Math.min(...vs.map((v) => v.price))) + (vs.length > 1 ? "dan" : "");
+  return fmt(Math.min(...vs.map((v) => Number(v.price)))) + (vs.length > 1 ? " dan" : "");
 };
 
-// Atir nomi: "[A34] Dior Sauvage"
-const itemTitle = (i) =>
-  (i.code ? `[${i.code}] ` : "") +
-  [i.brand, i.name].filter(Boolean).join(" ");
+const itemTitle = (i) => i.name;
 
-// Mijozga ko'rsatiladigan atir kartochkasi (rasm tagidagi ma'lumot)
-function perfumeCard(i) {
-  const out = [`🧴 ${i.brand ? i.brand + " — " : ""}${i.name}`, ""];
-  if (i.code) out.push(`🔖 Kod: ${i.code}`);
-  if (i.country) out.push(`🌍 Davlat: ${i.country}`);
-  const vs = itemVariants(i);
+function foodCard(item) {
+  const out = [`🍽 <b>${item.name}</b>`];
+  if (item.description) out.push(`<i>${item.description}</i>`);
+
+  const vs = itemVariants(item);
   if (vs.length) {
-    out.push("", "💰 Narxlar:");
-    for (const v of vs) out.push(`${v.icon} ${variantLabel(i, v.k)} — ${fmt(v.price)}`);
+    out.push("", "💰 <b>Narxlar:</b>");
+    for (const v of vs) {
+      out.push(`• ${v.label} — <b>${fmt(v.price)}</b>`);
+    }
   } else {
     out.push("", "💰 Narx hozircha belgilanmagan");
   }
-  if (i.top || i.heart || i.base) {
-    out.push("", "🎼 Notalar:");
-    if (i.top) out.push(`🔝 Yuqori: ${i.top}`);
-    if (i.heart) out.push(`💚 O‘rta: ${i.heart}`);
-    if (i.base) out.push(`🪵 Baza: ${i.base}`);
+
+  if (!item.available) {
+    out.push("", "❌ Hozircha mavjud emas");
   }
-  if (i.description) out.push("", `📝 ${i.description}`);
-  if (!i.available) out.push("", "❌ Hozircha mavjud emas");
+
+  return out.join("\n");
+}
+
+function promoCard(promo, { isBroadcast = false } = {}) {
+  const head = isBroadcast
+    ? "🆕 <b>YANGI AKSIYA — TEZKOR FOOD!</b> 🔥"
+    : "🎁 <b>AKSIYA — TEZKOR FOOD</b> 🔥";
+  const out = [head, "", `📌 <b>${promo.title}</b>`];
+  if (promo.description) out.push(`📝 ${promo.description}`);
+  if (promo.scheduleNote) out.push(`📍 ${promo.scheduleNote}`);
+  if (Number(promo.price) > 0) out.push(`💰 Narxi: <b>${fmt(promo.price)}</b>`);
+  out.push("", "🚚 Yetkazib berish: <b>Bepul | 24/7</b>");
   return out.join("\n");
 }
 
@@ -145,13 +145,14 @@ function buildReceipt(order, { admin = false } = {}) {
     order.subtotal !== undefined && order.subtotal !== null
       ? order.subtotal
       : order.total - fee;
+  const branch = getBranch(order.branchId);
 
   const out = [];
-
   out.push(admin ? `🆕 BUYURTMA #${order.orderId}` : `🧾 BUYURTMA CHEKI #${order.orderId}`);
-  if (!admin) out.push(`🏪 ${cfg.SHOP_NAME}`);
+  if (!admin) out.push(`🍕 ${cfg.SHOP_NAME}`);
   out.push(LINE);
   out.push(`📅 Sana: ${formatDate(order.createdAt || new Date())}`);
+  out.push(`🏢 Filial: ${branch.title}`);
   out.push(`👤 Mijoz: ${order.clientName || "—"}`);
   if (admin) out.push(`🆔 Telegram ID: ${order.telegramId}`);
   out.push(`📞 Tel: ${order.phone || "—"}`);
@@ -159,10 +160,10 @@ function buildReceipt(order, { admin = false } = {}) {
   out.push(`💳 To‘lov: ${order.payment || "—"}`);
   if (order.note) out.push(`📝 Izoh: ${order.note}`);
   out.push(LINE);
-  out.push("🛒 BUYURTMA TARKIBI:");
+  out.push("🍽 BUYURTMA TARKIBI:");
   out.push(itemLines(order));
   out.push("");
-  out.push(`🧴 Atirlar: ${fmt(sub)}`);
+  out.push(`🍽 Taomlar: ${fmt(sub)}`);
   out.push(`🚚 Yetkazib berish: ${fee > 0 ? fmt(fee) : "Bepul"}`);
   out.push(LINE);
   out.push(`💰 JAMI: ${fmt(order.total)}`);
@@ -173,7 +174,7 @@ function buildReceipt(order, { admin = false } = {}) {
     if (order.paymentType === "card" && cfg.CARD_INFO) {
       out.push("", `💳 To‘lov uchun karta:\n${cfg.CARD_INFO}`);
     }
-    out.push("", "Xaridingiz uchun rahmat! 🙌");
+    out.push("", "TEZKOR FOOD tanlaganingiz uchun rahmat! ❤️");
   }
 
   return out.join("\n");
@@ -181,12 +182,8 @@ function buildReceipt(order, { admin = false } = {}) {
 
 const NOT_MODIFIED = /message is not modified/i;
 
-/**
- * Xabarni "joyida yangilaydi": oddiy matn bo'lsa tahrirlaydi,
- * rasm bilan bog'liq bo'lsa eskisini o'chirib yangisini yuboradi.
- */
 async function render(ctx, text, keyboard, photo) {
-  const extra = keyboard ? { ...keyboard } : {};
+  const extra = keyboard ? { parse_mode: "HTML", ...keyboard } : { parse_mode: "HTML" };
   const msg = ctx.callbackQuery && ctx.callbackQuery.message;
 
   if (msg && !photo && !msg.photo) {
@@ -218,6 +215,8 @@ module.exports = {
   STATUS,
   FLOW,
   ACTIVE,
+  BRANCHES,
+  getBranch,
   formatDate,
   formatTime,
   startOfDay,
@@ -225,12 +224,8 @@ module.exports = {
   buildReceipt,
   render,
   itemTitle,
-  perfumeCard,
-  genderKeyword,
-  VARIANTS,
-  VARIANT_BY_GRAM,
-  variantPrice,
-  variantLabel,
+  foodCard,
+  promoCard,
   itemVariants,
   priceTag,
   num,

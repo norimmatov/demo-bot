@@ -1,39 +1,40 @@
-# Parfumeriya buyurtma boti (Telegram)
+# 🍕🌯 TEZKOR FOOD — Telegram Buyurtma Boti (Samarqand)
 
-Node.js + Telegraf + MongoDB. Render.com'da webhook rejimida ishlaydi.
+Samarqanddagi **TEZKOR FOOD** fast-food tarmog‘i uchun **Telegraf**, **Node.js** va **MongoDB** asosida qurilgan Telegram bot. Barcha jarayonlar (menyu, variantlar, savat, buyurtma rasmiylashtirish, buyurtma holatini kuzatish va aksiyalar) **faqat Telegram tugmalari** orqali ishlaydi (WebApp / Mini App ishlatilmaydi).
 
-## Imkoniyatlar
-- **Katalog**: kategoriyalar (👨 Erkaklar / 👩 Ayollar / ✨ Unisex — admin istalgancha qo'sha oladi) → atirlar ro'yxati (sahifalab, 8 tadan) → atir kartochkasi.
-- **Qidiruv**: "🔎 Qidirish" tugmasi yoki oddiy matn yozish (`sauvage`, `dior`, `dior sauvage`) — nom va brend bo'yicha, eng mos 10 tasi chiqadi.
-- **Atir kartochkasi**: rasm + brend, davlat, hajm, narx, notalar (yuqori / o'rta / baza), tavsif.
-- **Buyurtma**: telefon → manzil → to'lov → **do'konga izoh (ixtiyoriy)** → tekshirish → tasdiqlash. Izoh chekda va adminga boradigan xabarda ko'rinadi.
-- **Savat bazada saqlanadi** (Render uxlab/qayta yuklansa ham yo'qolmaydi, 7 kundan keyin o'zi tozalanadi).
-- **Variantlar**: atir gramm bilan ham, original flakonda ham sotiladi: surtiladigan 2/3/7 gr, sepiladigan 5/10/30 gr, original flakon. Har bir variantning narxi alohida (yoki “1 gramm narxi × gramm”). Mijoz kartochkada kerakli variantni ➕ bilan savatga qo'shadi; buyurtmada qaysi variant ekani yoziladi.
-- **Kod**: har bir atirga do'kon katalogidagi kod (masalan A34) beriladi; mijoz kod bilan ham qidiradi (`A34`, `a-34`, `A 34` — bir xil).
-- **Excel import**: Admin panel → 📥 Excel import → kategoriya tanlang → .xlsx faylni botga yuboring. Ustunlar: Kod, Nomi, Narx (majburiy: Nomi, Narx) + ixtiyoriy Brend, Davlat, Hajm, Kategoriya, Tavsif, Yuqori, O'rta, Baza. Kod bo'yicha mavjud atir narxi yangilanadi, yangisi qo'shiladi, rasmlar o'zgarmaydi.
-- **Rasmni kod bo'yicha qo'shish**: admin rasm yuborib, izohiga kodni yozadi (masalan `A34`).
-- **Admin panel**: buyurtmalar (holat), atirlar (qo'shish/tahrirlash: nom, brend, davlat, hajm, narx, notalar, tavsif, rasm, "tugadi"), kategoriyalar, statistika, sozlamalar.
+---
 
-## Render sozlamalari
-- Turi: **Web Service**, Build: `npm install`, Start: `node bot.js`
-- Environment Variables: `.env.example` dagilar. Majburiy: `BOT_TOKEN`, `MONGO_URI`, `RESTAURANT_ID`, `ADMIN_ID`.
-- **Muhim:** `SHOP_ID` (eski nomi `RESTAURANT_ID`) ga yangi qiymat bering, masalan `parfum1`. Eski o'zgaruvchilar `CAFE_NAME`, `CAFE_INFO` endi ishlatilmaydi: `SHOP_NAME` va `SHOP_INFO` ni kiriting.
-- Bepul tarifda servis 15 daqiqa jim turgach uxlaydi: [UptimeRobot](https://uptimerobot.com) bilan bot manzilini har 5 daqiqada ping qiling.
+## ✨ Asosiy imkoniyatlar
 
-## Atir qo'shish
-Botga admin akkauntdan /start → "⚙️ Admin Panel" → 🧴 Atirlar → kategoriya → ➕ Atir qo'shish.
-Bot ketma-ket so'raydi (nom, brend, davlat, hajm, narx, notalar, tavsif, rasm). Ixtiyoriy savollarni "⏭ O'tkazib yuborish" bilan o'tkazish mumkin.
-Tahrirlashda maydonni tozalash uchun `-` yuboring.
+* **Menyu va variantlar:**
+  * *🌯 Lavash* (mol go‘shti va tovuq go‘shti variantlari)
+  * *🥙 Pita* (mol go‘shti va tovuq go‘shti variantlari)
+  * *🍔 Burgerlar* (Gamburger, Dabl Gamburger, Chizburger, Dabl Chizburger)
+  * *🌭 Xot-doglar* (Batonda, Nonda, Shams, Karol, Katta Karol, Kanadskiy, Super Xot-dog)
+  * *🍟 Fri, Kofe va Choy*
+* **3 ta filial (24/7, bepul yetkazib berish):**
+  * **1-filial: Sogdiana** — Mo‘ljal: Med kolledj, Sogdiana-A, 21 (`+998 91 559 74 00`)
+  * **2-filial: Selxoz** — Nodirabegim ko‘chasi, 6 (`+998 91 557 74 00`)
+  * **3-filial: Vogzal** — Abu Rayhon Beruniy ko‘chasi, 7 (`+998 97 921 74 00`)
+* **Savat va buyurtma:**
+  * Mahsulotlarni variant bo‘yicha qo‘shish/kamaytirish (savat MongoDB’da saqlanadi)
+  * Telefon raqam, lokatsiya / qo‘lda manzil / oxirgi manzil, to‘lov turi (naqd yoki karta) va **qo‘shimcha izoh** (yoki *«Izohsiz davom etish»*)
+  * Buyurtma holatini admin paneldan o‘zgartirish (**Qabul qilindi**, **Tayyorlanmoqda**, **Yo‘lda**, **Yetkazildi**, **Bekor qilindi**) va mijozga xabar yuborish
+* **Admin panel va Aksiyalar (`🎁 Aksiyalar`):**
+  * Yangi aksiya qo‘shish (nomi, tavsifi, kun/filial eslatmasi, narxi va rasmi)
+  * Yangi aksiya saqlanganda botdagi foydalanuvchilarga **rasmi va tavsifi bilan «🆕 YANGI AKSIYA!»** xabarini yuborish
+  * Menyu, kategoriyalar, buyurtmalar, statistika va sozlamalarni boshqarish
 
-## Rasmlar haqida
-Rasm fayli bazaga yozilmaydi: faqat Telegram `file_id` (~90 bayt) saqlanadi, shuning uchun MongoDB hajmi deyarli sarflanmaydi.
-`file_id` bot tokeniga bog'liq: yangi bot yaratsangiz, rasmlarni qayta yuklash kerak bo'ladi.
+---
 
-## Mahalliy ishga tushirish
-`.env` yarating, `USE_POLLING=1` qo'shing, so'ng `npm install && npm start`.
+## 📁 Loyiha tuzilmasi
 
-## Muammo bo'lsa
-- Botga `/version` yozing: "parfum boti v3.1.0" chiqsa, yangi kod ishlayapti. Chiqmasa, Render'ga eski fayllar yuklangan: hamma fayllarni almashtirib, qayta deploy qiling.
-- Menyu tugmalari eskicha ko'rinsa, `/start` bosing (Telegram eski tugmalarni eslab qoladi).
-- Admin Panel tugmasi ko'rinmasa, `ADMIN_ID` ga o'z Telegram ID raqamingizni yozing (ID ni botdagi `/id` buyrug'i ko'rsatadi).
-- Excel import: Admin Panel → 📥 Excel import yoki `/import`.
+```text
+├── bot.js          # Asosiy bot logikasi, menyu, savat, buyurtma oqimi va HTTP/webhook server
+├── admin.js        # Admin panel, buyurtmalar holati, menyu tahriri va aksiyalar tarqatish
+├── db.js           # MongoDB (Mongoose) sxemalari, boshlang'ich menyu seed va so'rovlar
+├── keyboards.js    # Asosiy reply klaviatura va tugma nomlari
+├── helpers.js      # Formatlash, chek, taom/aksiya kartochkalari va filial ma'lumotlari
+├── config.js       # Environment o'zgaruvchilari va standart sozlamalar
+├── package.json    # Loyiha bog'liqliklari va skriptlari
+└── package-lock.json

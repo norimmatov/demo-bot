@@ -8,18 +8,17 @@ const { BTN, MAIN_BUTTONS, getMainMenu } = require("./keyboards");
 const {
   fmt,
   STATUS,
+  BRANCHES,
+  getBranch,
   formatDate,
   calcDelivery,
   buildReceipt,
   render,
   itemTitle,
-  perfumeCard,
-  variantPrice,
-  variantLabel,
+  foodCard,
+  promoCard,
   itemVariants,
   priceTag,
-  num,
-  isAdmin,
 } = require("./helpers");
 const { setupAdminHandlers, notifyAdmins } = require("./admin");
 
@@ -29,7 +28,7 @@ if (!cfg.BOT_TOKEN) {
 
 const bot = new Telegraf(cfg.BOT_TOKEN);
 
-const carts = new Map(); // uid -> { itemId: qty } (xotira keshi; asl nusxa bazada)
+const carts = new Map(); // uid -> { "itemId~variantIdx": qty }
 const orderSteps = new Map(); // uid -> buyurtma jarayoni holati
 const processing = new Set(); // ikki marta bosilishdan himoya
 
@@ -39,18 +38,10 @@ const ignore = () => {};
 const ack = (ctx, text, alert) =>
   ctx.answerCbQuery(text, alert ? { show_alert: true } : undefined).catch(ignore);
 
-// Savat bazadan yuklanadi, shuning uchun Render uxlab qolsa ham yo'qolmaydi
 async function getCart(uid) {
   if (!carts.has(uid)) {
     const loaded = await db.loadCart(uid);
-    // eski savat kalitlari (variantsiz) = original flakon
-    for (const k of Object.keys(loaded)) {
-      if (!k.includes("~")) {
-        loaded[`${k}~o`] = (loaded[`${k}~o`] || 0) + loaded[k];
-        delete loaded[k];
-      }
-    }
-    if (!carts.has(uid)) carts.set(uid, loaded);
+    carts.set(uid, loaded);
   }
   return carts.get(uid);
 }
@@ -66,7 +57,6 @@ const clearOrder = (uid) => {
 const clientName = (u) =>
   [u.first_name, u.last_name].filter(Boolean).join(" ") || u.username || String(u.id);
 
-// +998901234567 ko'rinishiga keltiradi; 9 xonali (90 123 45 67) raqamga 998 qo'shadi
 function normPhone(raw) {
   let d = String(raw).replace(/\D/g, "");
   if (d.length === 9) d = "998" + d;
@@ -74,12 +64,12 @@ function normPhone(raw) {
 }
 
 // =====================================
-// SAVAT (narxlar har safar bazadan olinadi)
+// SAVAT
 // =====================================
 
 async function cartInfo(uid) {
   const cart = await getCart(uid);
-  const keys = Object.keys(cart); // kalit: "atirId~variant" (masalan i12ab~r3)
+  const keys = Object.keys(cart);
   const found = await db.getItemsByIds([...new Set(keys.map((k) => k.split("~")[0]))]);
   const map = new Map(found.map((i) => [i.id, i]));
 
@@ -89,13 +79,15 @@ async function cartInfo(uid) {
   let dirty = false;
 
   for (const key of keys) {
-    const [id, vk = "o"] = key.split("~");
+    const [id, vIdxStr = "0"] = key.split("~");
+    const vIdx = Number(vIdxStr);
     const qty = cart[key];
     const item = map.get(id);
-    const price = item && item.available ? variantPrice(item, vk) : 0;
+    const variants = item && item.available ? itemVariants(item) : [];
+    const variant = variants[vIdx];
 
-    if (!price) {
-      removed.push(item ? `${itemTitle(item)} (${variantLabel(item, vk)})` : "O‘chirilgan atir");
+    if (!variant || !Number(variant.price)) {
+      removed.push(item ? item.name : "O‘chirilgan taom");
       delete cart[key];
       dirty = true;
       continue;
@@ -107,16 +99,32 @@ async function cartInfo(uid) {
       continue;
     }
 
+    const price = Number(variant.price);
     subtotal += price * qty;
-    list.push({ id: key, name: `${itemTitle(item)} — ${variantLabel(item, vk)}`, price, qty });
+    list.push({
+      id: key,
+      name: `${itemTitle(item)} (${variant.label})`,
+      price,
+      qty,
+    });
   }
 
   if (dirty) await saveCart(uid);
 
   const settings = await db.getSettings();
   const delivery = calcDelivery(subtotal, settings);
+  const branchId = (await db.getUserBranch(uid)) || "sogdiana";
 
-  return { empty: list.length === 0, list, removed, subtotal, delivery, total: subtotal + delivery, settings };
+  return {
+    empty: list.length === 0,
+    list,
+    removed,
+    subtotal,
+    delivery,
+    total: subtotal + delivery,
+    settings,
+    branchId,
+  };
 }
 
 const linesText = (list) =>
@@ -125,16 +133,18 @@ const linesText = (list) =>
 const deliveryText = (info) => (info.delivery > 0 ? fmt(info.delivery) : "Bepul");
 
 async function showCart(ctx) {
-  const info = await cartInfo(ctx.from.id);
+  const uid = ctx.from.id;
+  const info = await cartInfo(uid);
+  const branch = getBranch(info.branchId);
   const note = info.removed.length
-    ? `⚠️ Mavjud bo‘lmagan atirlar savatdan olib tashlandi: ${info.removed.join(", ")}\n\n`
+    ? `⚠️ Mavjud bo‘lmagan taomlar savatdan olib tashlandi: ${info.removed.join(", ")}\n\n`
     : "";
 
   if (info.empty) {
     return render(
       ctx,
-      `${note}Savat hozircha bo‘sh 🙂`,
-      Markup.inlineKeyboard([[Markup.button.callback("🛍 Katalogga o‘tish", "menu")]])
+      `${note}🛒 Savatingiz hozircha bo‘sh 🙂\n🏢 Filial: <b>${branch.title}</b>`,
+      Markup.inlineKeyboard([[Markup.button.callback("🍽 Menyuga o‘tish", "menu")]])
     );
   }
 
@@ -145,11 +155,13 @@ async function showCart(ctx) {
   }
 
   const text =
-    `${note}🛒 SAVATINGIZ\n\n${linesText(info.list)}\n\n` +
+    `${note}🛒 <b>SAVATINGIZ</b>\n` +
+    `🏢 Filial: <b>${branch.title}</b>\n\n` +
+    `${linesText(info.list)}\n\n` +
     `━━━━━━━━━━━━━━\n` +
-    `🧴 Atirlar: ${fmt(info.subtotal)}\n` +
+    `🍽 Taomlar: ${fmt(info.subtotal)}\n` +
     `🚚 Yetkazib berish: ${deliveryText(info)}${hint}\n` +
-    `💰 Jami: ${fmt(info.total)}`;
+    `💰 <b>Jami: ${fmt(info.total)}</b>`;
 
   const rows = [];
   for (const i of info.list) {
@@ -161,34 +173,68 @@ async function showCart(ctx) {
   }
   rows.push([Markup.button.callback("✅ Buyurtma berish", "order")]);
   rows.push([
+    Markup.button.callback("🏢 Filialni o‘zgartirish", "pick_branch"),
     Markup.button.callback("🗑 Tozalash", "clear"),
-    Markup.button.callback("🛍 Katalog", "menu"),
   ]);
 
   return render(ctx, text, Markup.inlineKeyboard(rows));
 }
 
 // =====================================
-// KATALOG: kategoriya -> atirlar (sahifalab) -> atir kartochkasi
+// FILIALLAR & MENYU & AKSIYALAR
 // =====================================
+
+function branchPickerKeyboard() {
+  return Markup.inlineKeyboard([
+    [Markup.button.callback("1️⃣ Sogdiana (Med kolledj)", "branch:sogdiana")],
+    [Markup.button.callback("2️⃣ Selxoz (Nodirabegim, 6)", "branch:selxoz")],
+    [Markup.button.callback("3️⃣ Vogzal (Beruniy, 7)", "branch:vogzal")],
+  ]);
+}
+
+async function showBranches(ctx) {
+  const currentId = await db.getUserBranch(ctx.from.id);
+  const current = currentId ? `\n✅ Hozirgi filialingiz: <b>${getBranch(currentId).title}</b>\n` : "\n";
+
+  const text =
+    `📍 <b>TEZKOR FOOD FILIALLARI (24/7, Bepul yetkazib berish)</b>${current}\n` +
+    `1️⃣ <b>${BRANCHES.sogdiana.title}</b>\n` +
+    `   • Manzil: ${BRANCHES.sogdiana.address}\n` +
+    `   • Tel: ${BRANCHES.sogdiana.phone}\n\n` +
+    `2️⃣ <b>${BRANCHES.selxoz.title}</b>\n` +
+    `   • Manzil: ${BRANCHES.selxoz.address}\n` +
+    `   • Tel: ${BRANCHES.selxoz.phone}\n\n` +
+    `3️⃣ <b>${BRANCHES.vogzal.title}</b>\n` +
+    `   • Manzil: ${BRANCHES.vogzal.address}\n` +
+    `   • Tel: ${BRANCHES.vogzal.phone}\n\n` +
+    `Buyurtma uchun filialni tanlang:`;
+
+  return ctx.reply(text, { parse_mode: "HTML", ...branchPickerKeyboard() });
+}
 
 async function showCategories(ctx) {
   const cats = await db.getCatalogCategories();
+  const branchId = await db.getUserBranch(ctx.from.id);
+  const branch = getBranch(branchId || "sogdiana");
 
   if (!cats.length) {
-    const hint = isAdmin(ctx.from.id)
-      ? "\n\n👑 Admin: atirlarni qo‘shish uchun /import (Excel fayl) yoki Admin Panel → 🧴 Atirlar."
-      : "";
-    return render(ctx, `Hozircha katalog bo‘sh 🙂${hint}`);
+    return render(ctx, "Hozircha menyu bo‘sh 🙂");
   }
 
   const rows = cats.map((c) => [Markup.button.callback(c.name, `cat:${c.cid}:0`)]);
   rows.push([
-    Markup.button.callback("🔎 Qidirish", "search"),
+    Markup.button.callback("🎁 Aksiyalar", "promos"),
     Markup.button.callback("🛒 Savat", "cart"),
   ]);
+  rows.push([Markup.button.callback(`🏢 Filial: ${branch.short} (o‘zgartirish)`, "pick_branch")]);
 
-  return render(ctx, "📂 Kategoriyani tanlang:", Markup.inlineKeyboard(rows));
+  return render(
+    ctx,
+    `🍕🌯 <b>TEZKOR FOOD — MENYU</b>\n` +
+      `🏢 Filial: <b>${branch.title}</b> • 🚚 <b>Bepul (24/7)</b>\n\n` +
+      `Bo‘limni tanlang:`,
+    Markup.inlineKeyboard(rows)
+  );
 }
 
 async function showCategory(ctx, cid, page = 0) {
@@ -214,34 +260,33 @@ async function showCategory(ctx, cid, page = 0) {
   }
 
   rows.push([
-    Markup.button.callback("⬅️ Kategoriyalar", "menu"),
+    Markup.button.callback("⬅️ Bo‘limlar", "menu"),
     Markup.button.callback("🛒 Savat", "cart"),
   ]);
 
-  return render(ctx, `${cat.name} (${data.total} ta)\n\nAtirni tanlang:`, Markup.inlineKeyboard(rows));
+  return render(ctx, `<b>${cat.name}</b> (${data.total} ta)\n\nTaomni tanlang:`, Markup.inlineKeyboard(rows));
 }
 
-// Har bir variant uchun alohida qator: [➖] [Surt. 3gr · 70 000 ×2] [➕]
 function cardKeyboard(item, cart, back) {
   const rows = [];
+  const vs = item.available ? itemVariants(item) : [];
 
-  for (const v of item.available ? itemVariants(item) : []) {
-    const key = `${item.id}~${v.k}`;
+  vs.forEach((v, idx) => {
+    const key = `${item.id}~${idx}`;
     const qty = cart[key] || 0;
     rows.push([
       Markup.button.callback("➖", `dec:${key}:i`),
-      Markup.button.callback(`${v.icon} ${v.short} · ${num(v.price)}${qty ? ` ×${qty}` : ""}`, "noop"),
+      Markup.button.callback(`${v.label} · ${fmt(v.price)}${qty ? ` (×${qty})` : ""}`, "noop"),
       Markup.button.callback("➕", `inc:${key}:i`),
     ]);
-  }
+  });
 
   rows.push([Markup.button.callback("🛒 Savatni ko‘rish", "cart")]);
-  rows.push([Markup.button.callback("⬅️ Orqaga", back)]); // oxirgi qator doim "orqaga" (backOf shunga tayanadi)
+  rows.push([Markup.button.callback("⬅️ Orqaga", back)]);
 
   return Markup.inlineKeyboard(rows);
 }
 
-// Atir kartochkasidagi "Orqaga" tugmasining callback'i (qaysi sahifaga qaytishni eslab qoladi)
 function backOf(ctx) {
   const rows = ctx.callbackQuery?.message?.reply_markup?.inline_keyboard || [];
   const data = rows[rows.length - 1]?.[0]?.callback_data;
@@ -253,48 +298,34 @@ async function categoryIdOf(item) {
   return cat ? cat.cid : null;
 }
 
-// =====================================
-// QIDIRUV (hech qanday holat saqlanmaydi: mijoz yozgan oddiy matn qidiruv hisoblanadi)
-// =====================================
-
-const promptSearch = (ctx) =>
-  ctx.reply("🔎 Atir nomi, brend yoki KODini yozib yuboring (masalan: A34, sauvage, dior):");
-
-async function showSearch(ctx, raw) {
-  const q = raw.replace(/\s+/g, " ").trim().slice(0, 40);
-  if (q.length < 2) return ctx.reply("Kamida 2 ta harf yozing 🙂");
-
-  // Kod aniq mos kelsa, to'g'ridan-to'g'ri atir kartochkasini ochamiz
-  const exact = await db.getItemByCode(q);
-  if (exact) {
-    const cid = await categoryIdOf(exact);
-    const cart = await getCart(ctx.from.id);
-    return render(ctx, perfumeCard(exact), cardKeyboard(exact, cart, cid ? `cat:${cid}:0` : "menu"), exact.photo);
-  }
-
-  const { items, total } = await db.searchItems(q);
-  const tail = [
-    Markup.button.callback("🔎 Yangi qidiruv", "search"),
-    Markup.button.callback("🛍 Katalog", "menu"),
-  ];
-
-  if (!total) {
+async function showPromotions(ctx) {
+  const promos = await db.getPromotions();
+  if (!promos.length) {
     return ctx.reply(
-      `“${q}” bo‘yicha hech narsa topilmadi.\nBoshqacha yozib ko‘ring yoki katalogdan tanlang.`,
-      Markup.inlineKeyboard([tail])
+      "🎁 Hozircha faol aksiyalar yo‘q. Yangi aksiyalar e’lon qilinganda sizga xabar yuboramiz!",
+      Markup.inlineKeyboard([[Markup.button.callback("🍽 Menyuga o‘tish", "menu")]])
     );
   }
 
-  const rows = items.map((i) => [
-    Markup.button.callback(
-      i.available ? `${itemTitle(i)} — ${priceTag(i)}` : `❌ ${itemTitle(i)} (tugagan)`,
-      `item:${i.id}`
-    ),
-  ]);
-  rows.push(tail);
+  for (const promo of promos) {
+    const kb = Markup.inlineKeyboard([
+      ...(Number(promo.price) > 0
+        ? [[Markup.button.callback(`🛒 Savatga qo‘shish (${fmt(promo.price)})`, `promo_add:${promo.id}`)]]
+        : []),
+      [Markup.button.callback("🍽 Menyuga o‘tish", "menu")],
+    ]);
 
-  const more = total > items.length ? `\n(Eng mos ${items.length} tasi ko‘rsatildi, aniqroq yozing)` : "";
-  return ctx.reply(`🔎 “${q}” bo‘yicha ${total} ta natija:${more}`, Markup.inlineKeyboard(rows));
+    const text = promoCard(promo, { isBroadcast: false });
+    if (promo.photo) {
+      await ctx.replyWithPhoto(promo.photo, {
+        caption: text.length > 1024 ? text.slice(0, 1021) + "…" : text,
+        parse_mode: "HTML",
+        ...kb,
+      }).catch(() => ctx.reply(text, { parse_mode: "HTML", ...kb }));
+    } else {
+      await ctx.reply(text, { parse_mode: "HTML", ...kb });
+    }
+  }
 }
 
 // =====================================
@@ -308,45 +339,64 @@ setupAdminHandlers(bot);
 // =====================================
 
 bot.start(async (ctx) => {
-  clearOrder(ctx.from.id);
+  const uid = ctx.from.id;
+  clearOrder(uid);
+  await db.touchUser(uid);
 
   await ctx.reply(
-    `Assalomu alaykum, ${ctx.from.first_name}! 👋\n\n${cfg.SHOP_NAME} botiga xush kelibsiz!\nAtir tanlash uchun "${BTN.CATALOG}" tugmasini bosing.`,
-    getMainMenu(ctx.from.id)
+    `🍕🌯 <b>TEZKOR FOOD</b> botiga xush kelibsiz, ${ctx.from.first_name}!\n` +
+      `<i>Tez, mazali va kayfiyat bilan!</i> ❤️\n\n` +
+      `📍 Samarqand • 24/7 • <b>Bepul yetkazib berish</b>`,
+    { parse_mode: "HTML", ...getMainMenu(uid) }
   );
+
+  await ctx.reply("🏢 Buyurtma uchun filialni tanlang:", {
+    parse_mode: "HTML",
+    ...branchPickerKeyboard(),
+  });
 });
 
 bot.command("id", (ctx) => ctx.reply(`ID: ${ctx.chat.id}`));
 
-// Qaysi versiya ishlayotganini tekshirish uchun
-bot.command("version", (ctx) =>
-  ctx.reply(`🧴 ${cfg.SHOP_NAME} · parfum boti v${require("./package.json").version}`)
-);
-
 async function cancelOrderFlow(ctx) {
   clearOrder(ctx.from.id);
-  return ctx.reply("Buyurtma jarayoni bekor qilindi ❌\nSavatingiz saqlanib qoldi.", getMainMenu(ctx.from.id));
+  return ctx.reply(
+    "Buyurtma jarayoni bekor qilindi ❌\nSavatingiz saqlanib qoldi.",
+    getMainMenu(ctx.from.id)
+  );
 }
 
 bot.command("cancel", cancelOrderFlow);
 bot.hears(BTN.CANCEL, cancelOrderFlow);
 
 bot.hears(BTN.INFO, async (ctx) => {
+  await db.touchUser(ctx.from.id);
   const s = await db.getSettings();
   await ctx.reply(s.info);
 });
 
-bot.hears(BTN.CATALOG, (ctx) => showCategories(ctx));
+bot.hears(BTN.BRANCHES, async (ctx) => {
+  await db.touchUser(ctx.from.id);
+  return showBranches(ctx);
+});
 
-// Eski versiyadan qolgan "🍽 Menyu" tugmasi: yangi menyuni qayta yuboramiz
-bot.hears(["🍽 Menyu", "Menyu"], async (ctx) => {
-  await ctx.reply("🧴 Menyu yangilandi 👇", getMainMenu(ctx.from.id));
+bot.hears(BTN.MENU, async (ctx) => {
+  await db.touchUser(ctx.from.id);
   return showCategories(ctx);
 });
-bot.hears(BTN.CART, (ctx) => showCart(ctx));
-bot.hears(BTN.SEARCH, (ctx) => promptSearch(ctx));
+
+bot.hears(BTN.PROMOS, async (ctx) => {
+  await db.touchUser(ctx.from.id);
+  return showPromotions(ctx);
+});
+
+bot.hears(BTN.CART, async (ctx) => {
+  await db.touchUser(ctx.from.id);
+  return showCart(ctx);
+});
 
 bot.hears(BTN.ORDERS, async (ctx) => {
+  await db.touchUser(ctx.from.id);
   const orders = await db.getUserOrders(ctx.from.id, 5);
 
   if (!orders.length) return ctx.reply("Sizda hali buyurtmalar yo‘q 🙂");
@@ -354,7 +404,8 @@ bot.hears(BTN.ORDERS, async (ctx) => {
   const text = orders
     .map((o) => {
       const st = STATUS[o.status] || STATUS.accepted;
-      return `${st.icon} #${o.orderId} — ${fmt(o.total)}\n    ${formatDate(o.createdAt)} · ${st.label}`;
+      const br = getBranch(o.branchId).short;
+      return `${st.icon} #${o.orderId} (${br}) — ${fmt(o.total)}\n    ${formatDate(o.createdAt)} · ${st.label}`;
     })
     .join("\n\n");
 
@@ -362,19 +413,55 @@ bot.hears(BTN.ORDERS, async (ctx) => {
 });
 
 // =====================================
-// INLINE TUGMALAR: KATALOG / SAVAT
+// INLINE TUGMALAR
 // =====================================
 
 bot.action("noop", (ctx) => ack(ctx));
+
+bot.action("pick_branch", async (ctx) => {
+  await ack(ctx);
+  return render(ctx, "🏢 <b>Qaysi filialdan buyurtma qilasiz?</b>", branchPickerKeyboard());
+});
+
+bot.action(/^branch:(sogdiana|selxoz|vogzal)$/, async (ctx) => {
+  const branchId = ctx.match[1];
+  const branch = getBranch(branchId);
+  await db.touchUser(ctx.from.id);
+  await db.setUserBranch(ctx.from.id, branchId);
+  await ack(ctx, `${branch.title} tanlandi`);
+  await render(
+    ctx,
+    `✅ <b>${branch.title}</b> tanlandi!\n📍 ${branch.address}\n📞 ${branch.phone}`
+  );
+  return showCategories(ctx);
+});
 
 bot.action("menu", async (ctx) => {
   await ack(ctx);
   return showCategories(ctx);
 });
 
-bot.action("search", async (ctx) => {
+bot.action("promos", async (ctx) => {
   await ack(ctx);
-  return promptSearch(ctx);
+  return showPromotions(ctx);
+});
+
+bot.action(/^promo_add:(.+)$/, async (ctx) => {
+  const promo = await db.getPromotion(ctx.match[1]);
+  if (!promo || !Number(promo.price)) {
+    return ack(ctx, "Bu aksiya savatga qo‘shilmaydi", true);
+  }
+
+  const uid = ctx.from.id;
+  await db.touchUser(uid);
+
+  // Aksiyani vaqtinchalik menyu mahsuloti sifatida tekshirib savatga qo'shish
+  const key = `promo_${promo.id}~0`;
+  const cart = await getCart(uid);
+  if ((cart[key] || 0) >= MAX_QTY) return ack(ctx, `Maksimum ${MAX_QTY} ta`);
+  cart[key] = (cart[key] || 0) + 1;
+  await saveCart(uid);
+  await ack(ctx, `✅ "${promo.title}" savatga qo‘shildi`);
 });
 
 bot.action("cart", async (ctx) => {
@@ -391,7 +478,7 @@ bot.action(/^item:([^:]+)(?::([^:]+):(\d+))?$/, async (ctx) => {
   const item = await db.getItem(ctx.match[1]);
 
   if (!item) {
-    await ack(ctx, "Atir topilmadi!");
+    await ack(ctx, "Taom topilmadi!");
     return showCategories(ctx);
   }
 
@@ -401,20 +488,22 @@ bot.action(/^item:([^:]+)(?::([^:]+):(\d+))?$/, async (ctx) => {
   const back = cid ? `cat:${cid}:${ctx.match[3] || 0}` : "menu";
   const cart = await getCart(ctx.from.id);
 
-  return render(ctx, perfumeCard(item), cardKeyboard(item, cart, back), item.photo);
+  return render(ctx, foodCard(item), cardKeyboard(item, cart, back), item.photo);
 });
 
 bot.action(/^(inc|dec):([^:]+):(i|c)$/, async (ctx) => {
   const [, op, key, where] = ctx.match;
-  const [id, vk = "o"] = key.split("~");
+  const [id, vIdxStr = "0"] = key.split("~");
+  const vIdx = Number(vIdxStr);
   const uid = ctx.from.id;
   const cart = await getCart(uid);
   const item = await db.getItem(id);
 
   if (op === "inc") {
-    if (!item) return ack(ctx, "Atir topilmadi!");
-    if (!item.available) return ack(ctx, "Bu atir hozircha tugagan ❌", true);
-    if (!variantPrice(item, vk)) return ack(ctx, "Bu variant mavjud emas");
+    if (!item) return ack(ctx, "Taom topilmadi!");
+    if (!item.available) return ack(ctx, "Bu taom hozircha tugagan ❌", true);
+    const vs = itemVariants(item);
+    if (!vs[vIdx]) return ack(ctx, "Bu variant mavjud emas");
     if ((cart[key] || 0) >= MAX_QTY) return ack(ctx, `Maksimum ${MAX_QTY} ta`);
     cart[key] = (cart[key] || 0) + 1;
   } else {
@@ -446,6 +535,7 @@ bot.action("clear", async (ctx) => {
 
 bot.action("order", async (ctx) => {
   const uid = ctx.from.id;
+  await db.touchUser(uid);
   const info = await cartInfo(uid);
 
   if (info.empty) return ack(ctx, "Savatingiz bo‘sh!");
@@ -457,15 +547,22 @@ bot.action("order", async (ctx) => {
   await ack(ctx);
 
   if (info.removed.length) {
-    await ctx.reply(`⚠️ Mavjud bo‘lmagan atirlar savatdan olib tashlandi: ${info.removed.join(", ")}`);
+    await ctx.reply(`⚠️ Mavjud bo‘lmagan taomlar savatdan olib tashlandi: ${info.removed.join(", ")}`);
   }
 
   const last = await db.getLastOrder(uid);
-  orderSteps.set(uid, { step: "WAIT_CONTACT", last });
+  orderSteps.set(uid, { step: "WAIT_CONTACT", branchId: info.branchId, last });
 
   return ctx.reply(
-    "📞 Buyurtmani rasmiylashtirish uchun telefon raqamingizni yuboring:",
-    Markup.keyboard([[Markup.button.contactRequest("📱 Raqamni yuborish")], [BTN.CANCEL]]).resize()
+    `🏢 Filial: <b>${getBranch(info.branchId).title}</b>\n\n` +
+      "📞 Buyurtmani rasmiylashtirish uchun telefon raqamingizni yuboring:",
+    {
+      parse_mode: "HTML",
+      ...Markup.keyboard([
+        [Markup.button.contactRequest("📱 Raqamni yuborish")],
+        [BTN.CANCEL],
+      ]).resize(),
+    }
   );
 });
 
@@ -477,7 +574,10 @@ function shortAddress(addr) {
 async function askAddress(ctx, state) {
   state.step = "WAIT_ADDRESS";
 
-  const rows = [[Markup.button.locationRequest("📍 Joylashuvni yuborish")], [BTN.MANUAL]];
+  const rows = [
+    [Markup.button.locationRequest("📍 Joylashuvni yuborish")],
+    [BTN.MANUAL],
+  ];
 
   state.lastBtn = null;
   if (state.last && state.last.address) {
@@ -505,7 +605,6 @@ async function goToPayment(ctx, state, intro) {
   );
 }
 
-// Do'konga izoh (ixtiyoriy)
 function askNote(ctx, state) {
   state.step = "WAIT_NOTE";
   state.promptId = ctx.callbackQuery?.message?.message_id;
@@ -514,7 +613,8 @@ function askNote(ctx, state) {
 
   return render(
     ctx,
-    "📝 Do‘konga izohingiz bormi?\n(masalan: sovg‘a qutisiga solib bering, kechqurun yetkazing)\n\n" +
+    "📝 <b>Buyurtmaga qo‘shimcha izohingiz bormi?</b>\n" +
+      "<i>Masalan: piyozsiz, salfetka ko‘proq, mo‘ljal...</i>\n\n" +
       `Izohni yozib yuboring (${NOTE_MAX} belgigacha) yoki pastdagi tugmani bosing.${current}`,
     Markup.inlineKeyboard([
       [Markup.button.callback("⏭ Izohsiz davom etish", "note:skip")],
@@ -525,7 +625,7 @@ function askNote(ctx, state) {
 
 async function acceptPhone(ctx, state, rawPhone) {
   const phone = normPhone(rawPhone);
-  if (!phone) return ctx.reply("Raqam noto‘g‘ri. Masalan: +998901234567");
+  if (!phone) return ctx.reply("Raqam noto‘g‘ri. Masalan: +998915597400");
 
   state.phone = phone;
   return askAddress(ctx, state);
@@ -539,7 +639,6 @@ bot.on("contact", async (ctx) => {
   if (state.step !== "WAIT_CONTACT") return;
 
   const contact = ctx.message.contact;
-
   if (contact.user_id && contact.user_id !== uid) {
     return ctx.reply("Iltimos, o‘zingizning telefon raqamingizni yuboring.");
   }
@@ -554,7 +653,6 @@ bot.on("location", async (ctx) => {
   if (!state || state.step !== "WAIT_ADDRESS") return;
 
   const { latitude, longitude } = ctx.message.location;
-
   state.address = `📍 Geo-Manzil: https://maps.google.com/?q=${latitude},${longitude}`;
   state.locationCoords = { latitude, longitude };
 
@@ -568,13 +666,11 @@ bot.on("text", async (ctx, next) => {
   if (!state) return next();
 
   const text = ctx.message.text.trim();
-
-  // Asosiy tugmalar jarayon ichida manzil/telefon/izoh bo'lib ketmasin
   if (text.startsWith("/") || MAIN_BUTTONS.includes(text)) return next();
 
   if (state.step === "WAIT_CONTACT") {
     if (/^\+?\d[\d\s\-()]{8,16}$/.test(text)) return acceptPhone(ctx, state, text);
-    return ctx.reply("Telefon raqamini tugma orqali yuboring yoki yozing. Masalan: +998901234567");
+    return ctx.reply("Telefon raqamini tugma orqali yuboring yoki yozing. Masalan: +998915597400");
   }
 
   if (state.step === "WAIT_ADDRESS") {
@@ -604,7 +700,6 @@ bot.on("text", async (ctx, next) => {
 
     state.address = text;
     state.locationCoords = undefined;
-
     return goToPayment(ctx, state, "Manzil qabul qilindi ✅");
   }
 
@@ -614,13 +709,11 @@ bot.on("text", async (ctx, next) => {
     }
 
     state.note = text;
-
     if (state.promptId) {
       ctx.telegram
         .editMessageReplyMarkup(ctx.chat.id, state.promptId, undefined, { inline_keyboard: [] })
         .catch(ignore);
     }
-
     return showSummary(ctx, uid, state);
   }
 
@@ -642,14 +735,16 @@ async function showSummary(ctx, uid, state, prefix = "") {
 
   state.step = "WAIT_CONFIRM";
   state.expectedTotal = info.total;
+  const branch = getBranch(state.branchId || info.branchId);
 
   const text =
-    `${prefix}📋 BUYURTMANI TEKSHIRING\n\n` +
+    `${prefix}📋 <b>BUYURTMANI TEKSHIRING</b>\n\n` +
     `${linesText(info.list)}\n\n` +
     `━━━━━━━━━━━━━━\n` +
-    `🧴 Atirlar: ${fmt(info.subtotal)}\n` +
+    `🏢 Filial: <b>${branch.title}</b>\n` +
+    `🍽 Taomlar: ${fmt(info.subtotal)}\n` +
     `🚚 Yetkazib berish: ${deliveryText(info)}\n` +
-    `💰 Jami: ${fmt(info.total)}\n` +
+    `💰 <b>Jami: ${fmt(info.total)}</b>\n` +
     `━━━━━━━━━━━━━━\n` +
     `📞 Tel: ${state.phone}\n` +
     `📍 Manzil: ${state.address}\n` +
@@ -713,7 +808,6 @@ bot.action("ord_cancel", async (ctx) => {
 
 bot.action("ord_ok", async (ctx) => {
   const uid = ctx.from.id;
-
   if (processing.has(uid)) return ack(ctx, "Buyurtmangiz qayta ishlanmoqda...");
 
   const state = orderSteps.get(uid);
@@ -732,18 +826,19 @@ bot.action("ord_ok", async (ctx) => {
       return ctx.reply("Savat bo‘sh.", getMainMenu(uid));
     }
 
-    // Admin narxni o'zgartirgan bo'lsa, mijoz yangi summani ko'rib tasdiqlaydi
     if (info.total !== state.expectedTotal) {
       await ack(ctx, "Narxlar yangilandi!", true);
-      return showSummary(ctx, uid, state, "⚠️ Katalog o‘zgargani uchun summa yangilandi.\n\n");
+      return showSummary(ctx, uid, state, "⚠️ Menyu o‘zgargani uchun summa yangilandi.\n\n");
     }
 
     const orderId = await db.getNextOrderId();
+    const branchId = state.branchId || info.branchId || "sogdiana";
 
     const order = await db.saveOrder({
       orderId,
       telegramId: uid,
       clientName: clientName(ctx.from),
+      branchId,
       phone: state.phone,
       address: state.address,
       locationCoords: state.locationCoords || undefined,
@@ -758,7 +853,6 @@ bot.action("ord_ok", async (ctx) => {
       status: "accepted",
     });
 
-    // Buyurtma saqlandi: savatni darhol tozalaymiz (takroriy buyurtmadan himoya)
     carts.delete(uid);
     await saveCart(uid);
     clearOrder(uid);
@@ -771,8 +865,6 @@ bot.action("ord_ok", async (ctx) => {
     if (!sent) {
       console.warn(`Buyurtma #${orderId} hech bir adminga yuborilmadi! ADMIN_ID ni tekshiring.`);
     }
-
-    console.log(`Buyurtma #${orderId} yakunlandi. Mijoz: ${uid}`);
   } catch (err) {
     console.error("Buyurtmani yakunlash xatosi:", err);
     await ctx
@@ -783,18 +875,13 @@ bot.action("ord_ok", async (ctx) => {
   }
 });
 
-// Hech qaysi handlerga tushmagan oddiy matn = atir qidiruvi
 bot.on("text", (ctx) => {
   const q = ctx.message.text.trim();
   if (q.startsWith("/")) {
     return ctx.reply("Kerakli bo‘limni pastdagi tugmalardan tanlang 👇", getMainMenu(ctx.from.id));
   }
-  return showSearch(ctx, q);
+  return ctx.reply("Kerakli bo‘limni pastdagi tugmalardan tanlang 👇", getMainMenu(ctx.from.id));
 });
-
-// =====================================
-// XATOLIKLAR
-// =====================================
 
 bot.catch((err, ctx) => {
   console.error(`Telegram bot xatosi (${ctx.updateType}):`, err);
@@ -819,7 +906,7 @@ const server = http.createServer((req, res) => {
   }
 
   res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
-  res.end("Bot muvaffaqiyatli ishlamoqda! 🚀");
+  res.end("TEZKOR FOOD bot muvaffaqiyatli ishlamoqda! 🚀");
 });
 
 async function start() {
@@ -847,12 +934,9 @@ async function start() {
 
 async function shutdown(signal) {
   console.log(`${signal}: Bot to‘xtatilmoqda...`);
-
   try {
     bot.stop(signal);
-  } catch (err) {
-    // webhook rejimida bot.stop() xato berishi normal
-  }
+  } catch (_) {}
 
   server.close(() => {
     console.log("HTTP server yopildi.");

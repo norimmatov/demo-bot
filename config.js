@@ -4,7 +4,7 @@ const restaurantId = process.env.SHOP_ID || process.env.RESTAURANT_ID;
 
 if (!restaurantId || !restaurantId.trim()) {
   throw new Error(
-    "SHOP_ID Environment Variables ichida ko'rsatilishi shart (masalan: parfum1)"
+    "SHOP_ID Environment Variables ichida ko'rsatilishi shart (masalan: tezkor_food)"
   );
 }
 
@@ -19,6 +19,17 @@ const num = (v, def = 0) => {
   return Number.isFinite(n) && n >= 0 ? n : def;
 };
 
+const DEFAULT_INFO = [
+  "🍕🌯 TEZKOR FOOD — Samarqand",
+  "Tez, mazali va kayfiyat bilan! ❤️ (24/7, Bepul yetkazib berish)",
+  "",
+  "1️⃣ Sogdiana — Mo‘ljal: Med kolledj, Sogdiana-A, 21 | Tel: +998 91 559 74 00",
+  "2️⃣ Selxoz — Nodirabegim ko‘chasi, 6 | Tel: +998 91 557 74 00",
+  "3️⃣ Vogzal — Abu Rayhon Beruniy ko‘chasi, 7 | Tel: +998 97 921 74 00",
+  "",
+  "📲 Instagram: @tezkor_food_samarqand",
+].join("\n");
+
 module.exports = {
   PORT: Number(process.env.PORT) || 3000,
 
@@ -30,20 +41,17 @@ module.exports = {
 
   RESTAURANT_ID: restaurantId.trim(),
 
-  SHOP_NAME: process.env.SHOP_NAME || "Parfumeriya",
+  SHOP_NAME: process.env.SHOP_NAME || "TEZKOR FOOD",
 
-  // Render'da "\n" yozilsa ham qator ko'chadi
-  SHOP_INFO: (process.env.SHOP_INFO || "📍 Manzil kiritilmagan\n📞 Telefon kiritilmagan\n🕙 Ish vaqti kiritilmagan").replace(/\\n/g, "\n"),
+  SHOP_INFO: (process.env.SHOP_INFO || DEFAULT_INFO).replace(/\\n/g, "\n"),
 
-  // Standart qiymatlar. Admin paneldagi "Sozlamalar" ularni bazada o'zgartiradi.
+  // TEZKOR FOOD standart sozlamalari (Admin panelda o'zgartirilishi mumkin)
   DELIVERY_FEE: num(process.env.DELIVERY_FEE, 0),
   FREE_DELIVERY_FROM: num(process.env.FREE_DELIVERY_FROM, 0),
   MIN_ORDER: num(process.env.MIN_ORDER, 0),
 
-  // Chekda "Karta orqali" to'lovda ko'rsatiladi (masalan: 8600 **** **** 1234, Ism Familiya)
   CARD_INFO: (process.env.CARD_INFO || "").replace(/\\n/g, "\n"),
 
-  // Render RENDER_EXTERNAL_URL ni o'zi beradi. Mahalliy ishga tushirishda USE_POLLING=1 qo'ying.
   WEBHOOK_URL: process.env.WEBHOOK_URL || process.env.RENDER_EXTERNAL_URL || "",
   USE_POLLING: process.env.USE_POLLING === "1",
 

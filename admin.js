@@ -7,12 +7,15 @@ const {
   STATUS,
   FLOW,
   ACTIVE,
+  BRANCHES,
+  getBranch,
   formatTime,
   startOfDay,
   buildReceipt,
   render,
   itemTitle,
-  perfumeCard,
+  foodCard,
+  promoCard,
   priceTag,
 } = require("./helpers");
 const { BTN, MAIN_BUTTONS, getMainMenu } = require("./keyboards");
@@ -32,7 +35,12 @@ const SETTING_FIELDS = {
     hint: "shu summadan oshsa yetkazish bepul. 0 = o'chirilgan",
   },
   min: { key: "minOrder", label: "Minimal buyurtma summasi", type: "num", hint: "so'mda. 0 = cheklovsiz" },
-  info: { key: "info", label: "Aloqa ma'lumoti", type: "text", hint: "manzil, telefon, ish vaqti (\"📞 Aloqa\" tugmasida chiqadi)" },
+  info: {
+    key: "info",
+    label: "Aloqa ma'lumoti",
+    type: "text",
+    hint: "manzil, telefon, ish vaqti (\"📞 Aloqa\" tugmasida chiqadi)",
+  },
 };
 
 const cancelKb = () => Markup.inlineKeyboard([[B("❌ Bekor qilish", "a:x")]]);
@@ -40,9 +48,33 @@ const cancelKb = () => Markup.inlineKeyboard([[B("❌ Bekor qilish", "a:x")]]);
 function parseNumber(text, { allowZero = false } = {}) {
   const n = Number(String(text).replace(/[\s,._]/g, ""));
   if (!Number.isSafeInteger(n) || n < 0 || (!allowZero && n === 0)) {
-    throw new Error("Faqat raqam kiriting. Masalan: 25000");
+    throw new Error("Faqat raqam kiriting. Masalan: 45000");
   }
   return n;
+}
+
+// "Standart=35000, Pishloqli=38000" -> [{ label, price }]
+function parseVariantsText(text) {
+  const parts = String(text)
+    .split(/[\n,;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (!parts.length) {
+    throw new Error("Kamida bitta variant kiriting. Masalan: Standart=35000");
+  }
+
+  return parts.map((p) => {
+    const idx = p.lastIndexOf("=");
+    if (idx === -1) {
+      const priceOnly = parseNumber(p, { allowZero: false });
+      return { label: "Standart", price: priceOnly };
+    }
+    const label = p.slice(0, idx).trim();
+    const price = parseNumber(p.slice(idx + 1).trim(), { allowZero: false });
+    if (!label) throw new Error(`Variant nomi bo'sh bo'lmasin: "${p}"`);
+    return { label, price };
+  });
 }
 
 // =====================================
@@ -65,16 +97,16 @@ function orderKeyboard(order) {
 }
 
 function clientStatusText(o) {
+  const branch = getBranch(o.branchId);
   const map = {
-    preparing: `📦 Buyurtmangiz #${o.orderId} qadoqlanmoqda.`,
-    on_the_way: `🚚 Buyurtmangiz #${o.orderId} yo‘lda! Kuryer tez orada yetib boradi.`,
-    delivered: `✅ Buyurtmangiz #${o.orderId} yetkazildi. Xaridingiz muborak bo‘lsin! 🙌`,
-    cancelled: `❌ Buyurtmangiz #${o.orderId} bekor qilindi.\nSavollar bo‘lsa, "📞 Aloqa" kategoriyaidan bog‘laning.`,
+    preparing: `👨‍🍳 Buyurtmangiz #${o.orderId} (${branch.short}) tayyorlanmoqda.`,
+    on_the_way: `🛵 Buyurtmangiz #${o.orderId} (${branch.short}) yo‘lda! Kuryer tez orada yetib boradi.`,
+    delivered: `✅ Buyurtmangiz #${o.orderId} yetkazildi. Yoqimli ishtaha! ❤️`,
+    cancelled: `❌ Buyurtmangiz #${o.orderId} bekor qilindi.\nSavollar bo‘lsa, "📞 Aloqa" bo‘limidan bog‘laning.`,
   };
   return map[o.status];
 }
 
-// Yangi buyurtma haqida barcha adminlarga xabar
 async function notifyAdmins(telegram, order) {
   let sent = 0;
 
@@ -94,8 +126,18 @@ async function notifyAdmins(telegram, order) {
           adminId,
           "🗺 Kuryer uchun navigatsiya havolalari:",
           Markup.inlineKeyboard([
-            [Markup.button.url("🚕 Yandex Navigatsiyada ochish", `https://yandex.com/maps/?pt=${c.longitude},${c.latitude}&z=17&l=map`)],
-            [Markup.button.url("🗺 Google Maps'da ochish", `https://maps.google.com/?q=${c.latitude},${c.longitude}`)],
+            [
+              Markup.button.url(
+                "🚕 Yandex Navigatsiyada ochish",
+                `https://yandex.com/maps/?pt=${c.longitude},${c.latitude}&z=17&l=map`
+              ),
+            ],
+            [
+              Markup.button.url(
+                "🗺 Google Maps'da ochish",
+                `https://maps.google.com/?q=${c.latitude},${c.longitude}`
+              ),
+            ],
           ])
         );
       }
@@ -107,31 +149,106 @@ async function notifyAdmins(telegram, order) {
   return sent;
 }
 
-async function showImportPicker(ctx) {
-  const cats = await db.getCategories();
-  if (!cats.length) return ctx.reply("Avval kategoriya qo‘shing (Admin Panel → 📂 Kategoriyalar).");
+// =====================================
+// AKSIYALAR (ADMIN + BROADCAST)
+// =====================================
 
-  const rows = cats.map((c) => [B(c.name, `a:impc:${c.cid}`)]);
+async function broadcastNewPromo(ctx, promo) {
+  const userIds = await db.getAllUserIds();
+  let sent = 0;
+  let failed = 0;
+
+  const caption = promoCard(promo, { isBroadcast: true });
+  const kb = Markup.inlineKeyboard([
+    ...(Number(promo.price) > 0
+      ? [[B(`🛒 Savatga qo‘shish (${fmt(promo.price)})`, `promo_add:${promo.id}`)]]
+      : []),
+    [B("🍽 Menyuni ko‘rish", "menu")],
+  ]);
+
+  for (const uid of userIds) {
+    try {
+      if (promo.photo) {
+        await ctx.telegram.sendPhoto(uid, promo.photo, {
+          caption: caption.length > 1024 ? caption.slice(0, 1021) + "…" : caption,
+          parse_mode: "HTML",
+          ...kb,
+        });
+      } else {
+        await ctx.telegram.sendMessage(uid, caption, {
+          parse_mode: "HTML",
+          ...kb,
+        });
+      }
+      sent++;
+    } catch (_) {
+      failed++;
+    }
+    await new Promise((r) => setTimeout(r, 45));
+  }
+
+  return { total: userIds.length, sent, failed };
+}
+
+async function showPromosAdmin(ctx) {
+  const promos = await db.getPromotions();
+  const rows = [[B("➕ Yangi aksiya qo‘shish va tarqatish", "a:pa")]];
+
+  for (const p of promos) {
+    rows.push([
+      B(
+        `🎁 ${p.title.slice(0, 32)}${Number(p.price) > 0 ? ` · ${fmt(p.price)}` : ""}`,
+        `a:p:${p.id}`
+      ),
+    ]);
+  }
+
   rows.push([B("⬅️ Panel", "a:home")]);
+
+  const body = promos.length
+    ? "Faol aksiyalar (batafsil ko‘rish yoki o‘chirish uchun tanlang):"
+    : "Hozircha faol aksiyalar yo‘q.";
+
+  return render(ctx, `🎁 AKSIYALAR BOSHQARUVI (${promos.length})\n\n${body}`, Markup.inlineKeyboard(rows));
+}
+
+async function showPromoDetailAdmin(ctx, promoId) {
+  const promo = await db.getPromotion(promoId);
+  if (!promo) {
+    await ack(ctx, "Aksiya topilmadi", true);
+    return showPromosAdmin(ctx);
+  }
 
   return render(
     ctx,
-    "📥 EXCEL IMPORT\n\nJadvalda kategoriyasi ko‘rsatilmagan atirlar qaysi kategoriyaga qo‘shilsin?\n" +
-      "(Varaq nomi “Erkaklar” / “Ayollar” / “Unisex” bo‘lsa yoki jadvalda “Kategoriya” ustuni bo‘lsa, o‘sha ishlatiladi.)",
-    Markup.inlineKeyboard(rows)
+    promoCard(promo, { isBroadcast: false }),
+    Markup.inlineKeyboard([
+      [B("📣 Foydalanuvchilarga qayta yuborish", `a:pb:${promo.id}`)],
+      [B("🗑 O‘chirish", `a:pd:${promo.id}`)],
+      [B("⬅️ Aksiyalar", "a:promos")],
+    ]),
+    promo.photo
   );
 }
 
+// =====================================
+// PANEL, BUYURTMALAR, STATISTIKA
+// =====================================
+
 async function showHome(ctx) {
   const active = (await db.getOrdersByStatus(ACTIVE, 200)).length;
+  const promos = (await db.getPromotions()).length;
 
   return render(
     ctx,
-    `🛠 ADMIN PANEL\n\n📦 Faol buyurtmalar: ${active}\n\nKerakli kategoriyani tanlang:`,
+    `🛠 <b>TEZKOR FOOD — ADMIN PANEL</b>\n\n` +
+      `📦 Faol buyurtmalar: <b>${active}</b>\n` +
+      `🎁 Faol aksiyalar: <b>${promos}</b>\n\n` +
+      `Bo‘limni tanlang:`,
     Markup.inlineKeyboard([
       [B("📦 Buyurtmalar", "a:orders:active"), B("📊 Statistika", "a:stats")],
-      [B("🧴 Atirlar", "a:menu"), B("📂 Kategoriyalar", "a:cats")],
-      [B("⚙️ Sozlamalar", "a:set"), B("📥 Excel import", "a:imp")],
+      [B("🎁 Aksiyalar", "a:promos"), B("🍽 Menyu", "a:menu")],
+      [B("📂 Kategoriyalar", "a:cats"), B("⚙️ Sozlamalar", "a:set")],
     ])
   );
 }
@@ -140,9 +257,15 @@ async function showOrders(ctx, mode) {
   const recent = mode === "recent";
   const orders = recent ? await db.getRecentOrders(15) : await db.getOrdersByStatus(ACTIVE, 30);
 
-  const rows = orders.map((o) => [
-    B(`${(STATUS[o.status] || {}).icon || "•"} ${o.orderId} · ${fmt(o.total)} · ${formatTime(o.createdAt)}`, `a:o:${o.orderId}`),
-  ]);
+  const rows = orders.map((o) => {
+    const br = BRANCHES[o.branchId]?.short || "";
+    return [
+      B(
+        `${(STATUS[o.status] || {}).icon || "•"} ${o.orderId} · ${br} · ${fmt(o.total)} · ${formatTime(o.createdAt)}`,
+        `a:o:${o.orderId}`
+      ),
+    ];
+  });
   rows.push([B(recent ? "🟡 Faol buyurtmalar" : "📜 Oxirgi buyurtmalar", `a:orders:${recent ? "active" : "recent"}`)]);
   rows.push([B("⬅️ Panel", "a:home")]);
 
@@ -203,72 +326,8 @@ async function showStats(ctx) {
 }
 
 // =====================================
-// ATIRLAR
+// MENYU & KATEGORIYALAR
 // =====================================
-
-// Atir maydonlari: kod -> sozlama (qo'shishda ham, tahrirlashda ham shu ishlatiladi)
-const FIELDS = {
-  n: { key: "name", label: "Atir nomi", max: 100, ask: "Atir nomini kiriting (masalan: Sauvage):" },
-  k: { key: "code", label: "Kod", max: 20, opt: true, ask: "Atir kodini kiriting (do‘kon katalogidagi, masalan: A34):" },
-  b: { key: "brand", label: "Brend", max: 60, opt: true, ask: "Brendni kiriting (masalan: Dior):" },
-  c: { key: "country", label: "Davlat", max: 40, opt: true, ask: "Qaysi davlatda ishlab chiqarilgan? (masalan: Fransiya):" },
-  v: { key: "volume", label: "Original flakon hajmi", num: true, opt: true, ask: "Original (zavod) flakon hajmini ml da kiriting (masalan: 100):" },
-  p: { key: "price", label: "Original flakon narxi", num: true, opt: true, ask: "Original flakonning narxini so‘mda kiriting (original sotilmasa — o‘tkazib yuboring):" },
-  g: { key: "vp", label: "Gramm narxlari", vp: true, opt: true, ask: "Gramm narxlarini “gramm=narx” ko‘rinishida yozing, probel yoki vergul bilan ajrating:\n2=50000 3=70000 7=150000 5=90000 10=160000 30=400000\n(surtiladigan flakon: 2, 3, 7 gr; sepiladigan: 5, 10, 30 gr; narxni probelsiz yozing)" },
-  x: { key: "gramPrice", label: "1 gramm narxi", num: true, opt: true, ask: "1 gramm narxini kiriting. Aniq narx yozilmagan gramm uchun “gramm × shu narx” hisoblanadi (masalan: 20000):" },
-  t: { key: "top", label: "Yuqori notalar", max: 150, opt: true, ask: "Yuqori notalarni vergul bilan yozing (masalan: bergamot, qalampir):" },
-  h: { key: "heart", label: "O‘rta notalar", max: 150, opt: true, ask: "O‘rta (yurak) notalarni vergul bilan yozing (masalan: lavanda, geran):" },
-  s: { key: "base", label: "Baza notalar", max: 150, opt: true, ask: "Baza notalarni vergul bilan yozing (masalan: amber, sedr):" },
-  d: { key: "description", label: "Tavsif", max: 300, opt: true, ask: "Qisqa tavsif yozing (300 belgigacha):" },
-};
-const ADD_ORDER = ["n", "k", "b", "c", "v", "p", "g", "x", "t", "h", "s", "d"];
-
-const ALLOWED_GRAMS = { 2: "r2", 3: "r3", 7: "r7", 5: "s5", 10: "s10", 30: "s30" };
-
-// "2=50000 3=70000 5gr=90000" -> { r2: 50000, r3: 70000, s5: 90000 }
-function parseVariantPrices(text) {
-  const out = {};
-  for (const tok of text.split(/[\s,;]+/).filter(Boolean)) {
-    const m = tok.match(/^(\d+)(?:gr|g)?[=:](\d+)$/i);
-    if (!m) throw new Error(`“${tok}” noto‘g‘ri. Format: 3=70000 (narxni probelsiz yozing)`);
-    const key = ALLOWED_GRAMS[Number(m[1])];
-    if (!key) throw new Error(`${m[1]} gr mavjud emas. Faqat: 2, 3, 7 (surtiladigan) va 5, 10, 30 (sepiladigan).`);
-    out[key] = Number(m[2]);
-  }
-  return out;
-}
-
-function readField(f, text, canClear = false) {
-  if (canClear && f.opt && text === "-") return f.num ? 0 : f.vp ? {} : "";
-  if (f.vp) return parseVariantPrices(text);
-  if (f.num) return parseNumber(text, { allowZero: !!f.opt });
-  if (text.length > f.max) throw new Error(`${f.label} ${f.max} belgidan oshmasligi kerak.`);
-  return text;
-}
-
-// Yangi atir qo'shishda navbatdagi savolni beradi
-async function askField(ctx, st) {
-  const d = st.data;
-  if (st.i >= ADD_ORDER.length && !(d.price > 0 || d.gramPrice > 0 || Object.keys(d.vp || {}).length)) {
-    st.i = ADD_ORDER.indexOf("p");
-    await ctx.reply("⚠️ Kamida bitta narx kerak: original narx, gramm narxlari yoki 1 gramm narxi.");
-  }
-  if (st.i >= ADD_ORDER.length) {
-    st.step = "ITEM_PHOTO";
-    return render(
-      ctx,
-      "🖼 Atir rasmini yuboring yoki rasmsiz saqlang:",
-      Markup.inlineKeyboard([[B("⏭ Rasmsiz saqlash", "a:skip")], [B("❌ Bekor qilish", "a:x")]])
-    );
-  }
-
-  const f = FIELDS[ADD_ORDER[st.i]];
-  const rows = [];
-  if (f.opt) rows.push([B("⏭ O‘tkazib yuborish", "a:fs")]);
-  rows.push([B("❌ Bekor qilish", "a:x")]);
-
-  return render(ctx, `(${st.i + 1}/${ADD_ORDER.length}) ${f.ask}`, Markup.inlineKeyboard(rows));
-}
 
 async function showCatalogCats(ctx) {
   const cats = await db.getCategories();
@@ -276,7 +335,7 @@ async function showCatalogCats(ctx) {
   if (!cats.length) {
     return render(
       ctx,
-      "Hali kategoriyalar yo‘q. Avval kategoriya qo‘shing (masalan: 👨 Erkaklar atirlari).",
+      "Hali kategoriyalar yo‘q. Avval kategoriya qo‘shing (masalan: 🌯 Lavash).",
       Markup.inlineKeyboard([[B("➕ Yangi kategoriya", "a:cn")], [B("⬅️ Panel", "a:home")]])
     );
   }
@@ -284,7 +343,7 @@ async function showCatalogCats(ctx) {
   const rows = cats.map((c) => [B(c.name, `a:c:${c.cid}`)]);
   rows.push([B("⬅️ Panel", "a:home")]);
 
-  return render(ctx, "🧴 ATIRLAR\n\nKategoriyani tanlang:", Markup.inlineKeyboard(rows));
+  return render(ctx, "🍽 MENYU BOSHQARUVI\n\nKategoriyani tanlang:", Markup.inlineKeyboard(rows));
 }
 
 async function showCatItems(ctx, cid, page = 0) {
@@ -304,12 +363,12 @@ async function showCatItems(ctx, cid, page = 0) {
     rows.push(nav);
   }
 
-  rows.push([B("➕ Atir qo‘shish", `a:ia:${cat.cid}`)]);
+  rows.push([B("➕ Taom qo‘shish", `a:ia:${cat.cid}`)]);
   rows.push([B("⬅️ Kategoriyalar", "a:menu")]);
 
   return render(
     ctx,
-    `${cat.name} (${d.total} ta)\n\n${d.total ? "Tahrirlash uchun atirni tanlang:" : "Bu kategoriyada hali atir yo‘q."}`,
+    `${cat.name} (${d.total} ta)\n\n${d.total ? "Tahrirlash uchun taomni tanlang:" : "Bu kategoriyada hali taom yo‘q."}`,
     Markup.inlineKeyboard(rows)
   );
 }
@@ -317,36 +376,27 @@ async function showCatItems(ctx, cid, page = 0) {
 async function showItem(ctx, id) {
   const item = await db.getItem(id);
   if (!item) {
-    await ack(ctx, "Atir topilmadi", true);
+    await ack(ctx, "Taom topilmadi", true);
     return showCatalogCats(ctx);
   }
 
   const cat = await db.getCategoryByName(item.category);
   const text =
-    `${perfumeCard(item)}\n\n` +
+    `${foodCard(item)}\n\n` +
     `📂 ${item.category} · ${item.available ? "🟢 Mavjud" : "🔴 Tugagan"} · 🖼 ${item.photo ? "bor" : "yo‘q"}`;
-  const e = (code) => `a:ie:${id}:${code}`;
 
   return render(
     ctx,
     text,
     Markup.inlineKeyboard([
-      [B("✏️ Nomi", e("n")), B("🔖 Kod", e("k")), B("🏷 Brend", e("b"))],
-      [B("🌍 Davlat", e("c")), B("📏 Hajm", e("v"))],
-      [B("💵 Original narx", e("p")), B("📄 Tavsif", e("d"))],
-      [B("⚖️ Gramm narxlari", e("g")), B("1 gr narxi", e("x"))],
-      [B("🔝 Yuqori", e("t")), B("💚 O‘rta", e("h")), B("🪵 Baza", e("s"))],
-      [B("🖼 Rasm", e("f")), B(item.available ? "🔴 Tugadi" : "🟢 Mavjud qilish", `a:it:${id}`)],
-      [B("🗑 O‘chirish", `a:id:${id}`)],
+      [B("✏️ Nomi", `a:ie:${id}:n`), B("💰 Variantlar/Narx", `a:ie:${id}:v`)],
+      [B("📝 Tavsif", `a:ie:${id}:d`), B("🖼 Rasm", `a:ie:${id}:f`)],
+      [B(item.available ? "🔴 Tugadi" : "🟢 Mavjud qilish", `a:it:${id}`), B("🗑 O‘chirish", `a:id:${id}`)],
       [B("⬅️ Orqaga", cat ? `a:c:${cat.cid}` : "a:menu")],
     ]),
     item.photo
   );
 }
-
-// =====================================
-// KATEGORIYALAR
-// =====================================
 
 async function showCats(ctx) {
   const cats = await db.getCategories();
@@ -369,7 +419,7 @@ async function showCat(ctx, cid) {
 
   return render(
     ctx,
-    `📂 ${cat.name}\n\nAtirlar soni: ${n}`,
+    `📂 ${cat.name}\n\nTaomlar soni: ${n}`,
     Markup.inlineKeyboard([
       [B("✏️ Nomini o‘zgartirish", `a:cr:${cat.cid}`)],
       [B("🗑 Kategoriyani o‘chirish", `a:cd:${cat.cid}`)],
@@ -378,19 +428,15 @@ async function showCat(ctx, cid) {
   );
 }
 
-// =====================================
-// SOZLAMALAR
-// =====================================
-
 async function showSettings(ctx) {
   const s = await db.getSettings();
 
   const text =
     "⚙️ SOZLAMALAR\n\n" +
-    `🚚 Yetkazib berish: ${s.deliveryFee > 0 ? fmt(s.deliveryFee) : "bepul"}\n` +
-    `🎁 Bepul yetkazish: ${s.freeDeliveryFrom > 0 ? fmt(s.freeDeliveryFrom) + " dan" : "o‘chirilgan"}\n` +
+    `🚚 Yetkazib berish: ${s.deliveryFee > 0 ? fmt(s.deliveryFee) : "Bepul (24/7)"}\n` +
+    `🎁 Bepul yetkazish chegarasi: ${s.freeDeliveryFrom > 0 ? fmt(s.freeDeliveryFrom) + " dan" : "o‘chirilgan"}\n` +
     `🛒 Minimal buyurtma: ${s.minOrder > 0 ? fmt(s.minOrder) : "cheklovsiz"}\n\n` +
-    `📞 Aloqa ma‘lumoti:\n${s.info}`;
+    `📞 Aloqa ma'lumoti:\n${s.info}`;
 
   return render(
     ctx,
@@ -399,7 +445,7 @@ async function showSettings(ctx) {
       [B("🚚 Yetkazish narxi", "a:se:fee")],
       [B("🎁 Bepul yetkazish chegarasi", "a:se:free")],
       [B("🛒 Minimal buyurtma", "a:se:min")],
-      [B("📞 Aloqa ma‘lumoti", "a:se:info")],
+      [B("📞 Aloqa ma'lumoti", "a:se:info")],
       [B("⬅️ Panel", "a:home")],
     ])
   );
@@ -422,7 +468,6 @@ function setupAdminHandlers(bot) {
     return showHome(ctx);
   });
 
-  // ---- Tugmalar (bitta dispatcher) ----
   bot.action(/^a:(.+)$/, async (ctx) => {
     const uid = ctx.from.id;
     if (!isAdmin(uid)) return ack(ctx);
@@ -440,6 +485,9 @@ function setupAdminHandlers(bot) {
           states.delete(uid);
           await ack(ctx, "Bekor qilindi");
           return showHome(ctx);
+
+        case "noop":
+          return ack(ctx);
 
         // --- buyurtmalar ---
         case "orders":
@@ -471,33 +519,101 @@ function setupAdminHandlers(bot) {
           await ack(ctx);
           return showStats(ctx);
 
-        // --- atirlar ---
-        case "menu":
+        // --- aksiyalar ---
+        case "promos":
           await ack(ctx);
-          return showCatalogCats(ctx);
+          return showPromosAdmin(ctx);
 
-        // --- Excel import ---
-        case "imp":
+        case "p":
           await ack(ctx);
-          return showImportPicker(ctx);
+          return showPromoDetailAdmin(ctx, p1);
 
-        case "impc": {
-          const cat = await db.getCategory(p1);
-          if (!cat) return ack(ctx, "Kategoriya topilmadi", true);
+        case "pa":
           await ack(ctx);
-          states.set(uid, { step: "IMPORT", cid: cat.cid });
+          states.set(uid, { step: "PROMO_TITLE", data: {} });
           return render(
             ctx,
-            `📎 Endi Excel faylni (.xlsx) shu yerga yuboring.\nStandart kategoriya: ${cat.name}\n\n` +
-              "Ustunlar: Kod, Nomi, Narx (Nomi va Narx majburiy).\n" +
-              "Ixtiyoriy: Brend, Davlat, Hajm, Kategoriya, Tavsif, Yuqori, O‘rta, Baza.\n\n" +
-              "Kod bo‘yicha mavjud atirning narxi yangilanadi, yangisi qo‘shiladi. Rasmlar o‘zgarmaydi.",
+            "🎁 <b>Yangi aksiya (1/5)</b>\n\nAksiya nomini kiriting:\n<i>Masalan: Xalq uchun: 3 ta lavash + olivye salati</i>",
+            cancelKb()
+          );
+
+        case "pskip_desc": {
+          const st = states.get(uid);
+          if (!st || st.step !== "PROMO_DESC") return ack(ctx, "Sessiya tugagan", true);
+          await ack(ctx);
+          st.data.description = "";
+          st.step = "PROMO_NOTE";
+          return render(
+            ctx,
+            "🎁 <b>Yangi aksiya (3/5)</b>\n\nQaysi kun yoki filialga taalluqligini yozing:\n<i>Masalan: Chorshanba va payshanba • Sogdiana filialida</i>",
+            Markup.inlineKeyboard([
+              [B("⏭ O‘tkazib yuborish", "a:pskip_note")],
+              [B("❌ Bekor qilish", "a:x")],
+            ])
+          );
+        }
+
+        case "pskip_note": {
+          const st = states.get(uid);
+          if (!st || st.step !== "PROMO_NOTE") return ack(ctx, "Sessiya tugagan", true);
+          await ack(ctx);
+          st.data.scheduleNote = "Barcha filiallar • 24/7";
+          st.step = "PROMO_PRICE";
+          return render(
+            ctx,
+            "🎁 <b>Yangi aksiya (4/5)</b>\n\nAksiya narxini so‘mda kiriting (masalan: <code>45000</code>):\n<i>Agar narx ko‘rsatilmasa yoki faqat e’lon bo‘lsa, <code>0</code> yozing.</i>",
             cancelKb()
           );
         }
 
-        case "noop":
-          return ack(ctx);
+        case "pskip_photo": {
+          const st = states.get(uid);
+          if (!st || st.step !== "PROMO_PHOTO") return ack(ctx, "Sessiya tugagan", true);
+          await ack(ctx);
+          const promo = await db.savePromotion({ ...st.data, photo: "" });
+          states.delete(uid);
+          await ctx.reply("⏳ Aksiya saqlandi, foydalanuvchilarga xabar yuborilmoqda...");
+          const res = await broadcastNewPromo(ctx, promo);
+          return ctx.reply(
+            `✅ Yangi aksiya e'lon qilindi!\n📨 Yuborildi: ${res.sent}/${res.total} ta foydalanuvchiga` +
+              (res.failed ? ` (${res.failed} ta yetmadi)` : ""),
+            getMainMenu(uid)
+          );
+        }
+
+        case "pb": {
+          const promo = await db.getPromotion(p1);
+          if (!promo) return ack(ctx, "Aksiya topilmadi", true);
+          await ack(ctx, "Tarqatilmoqda...");
+          const res = await broadcastNewPromo(ctx, promo);
+          return ctx.reply(
+            `📣 Aksiya foydalanuvchilarga yuborildi!\n📨 Yetib bordi: ${res.sent}/${res.total} ta foydalanuvchiga`
+          );
+        }
+
+        case "pd": {
+          const promo = await db.getPromotion(p1);
+          if (!promo) return ack(ctx, "Aksiya topilmadi", true);
+          await ack(ctx);
+          return render(
+            ctx,
+            `🗑 "${promo.title}" aksiyasini o‘chirasizmi?`,
+            Markup.inlineKeyboard([
+              [B("✅ Ha, o‘chirish", `a:pdc:${p1}`)],
+              [B("⬅️ Yo‘q", `a:p:${p1}`)],
+            ])
+          );
+        }
+
+        case "pdc":
+          await db.deletePromotion(p1);
+          await ack(ctx, "Aksiya o‘chirildi ✅");
+          return showPromosAdmin(ctx);
+
+        // --- menyu ---
+        case "menu":
+          await ack(ctx);
+          return showCatalogCats(ctx);
 
         case "c":
           await ack(ctx);
@@ -511,57 +627,60 @@ function setupAdminHandlers(bot) {
           const cat = await db.getCategory(p1);
           if (!cat) return ack(ctx, "Kategoriya topilmadi", true);
           await ack(ctx);
-          const st = { step: "ADD", cid: cat.cid, i: 0, data: {} };
-          states.set(uid, st);
-          return askField(ctx, st);
+          states.set(uid, { step: "ADD_NAME", cid: cat.cid, data: {} });
+          return render(ctx, "➕ Yangi taom (1/3)\n\nTaom nomini kiriting:", cancelKb());
         }
 
-        case "fs": {
-          const st = states.get(uid);
-          if (!st || st.step !== "ADD") return ack(ctx, "Sessiya tugagan", true);
-          await ack(ctx);
-          st.i++;
-          return askField(ctx, st);
-        }
-
-        case "skip": {
+        case "skip_photo": {
           const st = states.get(uid);
           if (!st || st.step !== "ITEM_PHOTO") return ack(ctx, "Sessiya tugagan", true);
           await ack(ctx);
-          return saveNewItem(ctx, st, "");
+          return saveNewMenuItem(ctx, st, "");
         }
 
         case "ie": {
           const item = await db.getItem(p1);
-          if (!item) return ack(ctx, "Atir topilmadi", true);
+          if (!item) return ack(ctx, "Taom topilmadi", true);
           await ack(ctx);
 
           if (p2 === "f") {
             states.set(uid, { step: "EDIT_PHOTO", id: p1 });
-            return render(ctx, "Atirning yangi rasmini yuboring 🖼", cancelKb());
+            return render(ctx, "Taomning yangi rasmini yuboring 🖼", cancelKb());
           }
-
-          const f = FIELDS[p2];
-          if (!f) return;
-          states.set(uid, { step: "EDIT", id: p1, code: p2 });
-          return render(ctx, f.ask + (f.opt ? "\n(Tozalash uchun - belgisini yuboring)" : ""), cancelKb());
+          if (p2 === "n") {
+            states.set(uid, { step: "EDIT_NAME", id: p1 });
+            return render(ctx, "Taom uchun yangi nom kiriting:", cancelKb());
+          }
+          if (p2 === "d") {
+            states.set(uid, { step: "EDIT_DESC", id: p1 });
+            return render(ctx, "Yangi tavsif kiriting (yoki tozalash uchun - yuboring):", cancelKb());
+          }
+          if (p2 === "v") {
+            states.set(uid, { step: "EDIT_VARIANTS", id: p1 });
+            return render(
+              ctx,
+              "Yangi variantlar va narxlarni kiriting:\n<i>Masalan: Standart=35000, Standart pishloqli=38000, Katta pishloqli=49000</i>",
+              cancelKb()
+            );
+          }
+          return;
         }
 
         case "it": {
           const item = await db.getItem(p1);
-          if (!item) return ack(ctx, "Atir topilmadi", true);
-          await db.updatePerfume(p1, { available: !item.available });
+          if (!item) return ack(ctx, "Taom topilmadi", true);
+          await db.updateMenuItem(p1, { available: !item.available });
           await ack(ctx, item.available ? "Tugadi deb belgilandi 🔴" : "Mavjud qilindi 🟢");
           return showItem(ctx, p1);
         }
 
         case "id": {
           const item = await db.getItem(p1);
-          if (!item) return ack(ctx, "Atir topilmadi", true);
+          if (!item) return ack(ctx, "Taom topilmadi", true);
           await ack(ctx);
           return render(
             ctx,
-            `🗑 "${item.name}" atirini o‘chirasizmi?\nBu amalni qaytarib bo‘lmaydi.`,
+            `🗑 "${item.name}" taomini o‘chirasizmi?`,
             Markup.inlineKeyboard([
               [B("✅ Ha, o‘chirish", `a:idc:${p1}`)],
               [B("⬅️ Yo‘q", `a:i:${p1}`)],
@@ -571,8 +690,8 @@ function setupAdminHandlers(bot) {
 
         case "idc": {
           const item = await db.getItem(p1);
-          await db.deletePerfume(p1);
-          await ack(ctx, "Atir o‘chirildi ✅");
+          await db.deleteMenuItem(p1);
+          await ack(ctx, "Taom o‘chirildi ✅");
           const cat = item && (await db.getCategoryByName(item.category));
           return cat ? showCatItems(ctx, cat.cid) : showCatalogCats(ctx);
         }
@@ -589,7 +708,7 @@ function setupAdminHandlers(bot) {
         case "cn":
           await ack(ctx);
           states.set(uid, { step: "CAT_NEW" });
-          return render(ctx, "Yangi kategoriya nomini kiriting (masalan: 🌸 Ayollar atirlari):", cancelKb());
+          return render(ctx, "Yangi kategoriya nomini kiriting (masalan: 🍕 Pitsalar):", cancelKb());
 
         case "cr": {
           const cat = await db.getCategory(p1);
@@ -653,8 +772,6 @@ function setupAdminHandlers(bot) {
     if (!st) return next();
 
     const text = ctx.message.text.trim();
-
-    // Admin boshqa tugmani bosib ketsa, jarayon to'xtaydi
     if (text.startsWith("/") || MAIN_BUTTONS.includes(text)) {
       states.delete(uid);
       return next();
@@ -662,28 +779,117 @@ function setupAdminHandlers(bot) {
 
     try {
       switch (st.step) {
-        case "ADD": {
-          const f = FIELDS[ADD_ORDER[st.i]];
-          const v = readField(f, text);
-          if (f.key === "code" && v && (await db.isCodeTaken(v))) throw new Error(`“${v}” kodi allaqachon boshqa atirda bor!`);
-          st.data[f.key] = v;
-          st.i++;
-          return askField(ctx, st);
+        // --- Aksiya qo'shish ---
+        case "PROMO_TITLE": {
+          if (text.length < 2 || text.length > 140) {
+            throw new Error("Aksiya nomi 2–140 belgi oralig'ida bo'lsin.");
+          }
+          st.data.title = text;
+          st.step = "PROMO_DESC";
+          return render(
+            ctx,
+            "🎁 <b>Yangi aksiya (2/5)</b>\n\nAksiya tavsifini yozing:",
+            Markup.inlineKeyboard([
+              [B("⏭ O‘tkazib yuborish", "a:pskip_desc")],
+              [B("❌ Bekor qilish", "a:x")],
+            ])
+          );
         }
 
-        case "EDIT": {
-          const f = FIELDS[st.code];
-          const v = readField(f, text, true);
-          if (f.key === "code" && v && (await db.isCodeTaken(v, st.id))) throw new Error(`“${v}” kodi allaqachon boshqa atirda bor!`);
-          await db.updatePerfume(st.id, { [f.key]: v });
-          states.delete(uid);
-          await ctx.reply("✅ Saqlandi!");
-          return showItem(ctx, st.id);
+        case "PROMO_DESC": {
+          st.data.description = text.slice(0, 500);
+          st.step = "PROMO_NOTE";
+          return render(
+            ctx,
+            "🎁 <b>Yangi aksiya (3/5)</b>\n\nQaysi kun yoki filialga taalluqligini yozing:\n<i>Masalan: Chorshanba va payshanba • Sogdiana filialida</i>",
+            Markup.inlineKeyboard([
+              [B("⏭ O‘tkazib yuborish", "a:pskip_note")],
+              [B("❌ Bekor qilish", "a:x")],
+            ])
+          );
+        }
+
+        case "PROMO_NOTE": {
+          st.data.scheduleNote = text.slice(0, 200);
+          st.step = "PROMO_PRICE";
+          return render(
+            ctx,
+            "🎁 <b>Yangi aksiya (4/5)</b>\n\nAksiya narxini so‘mda kiriting (masalan: <code>45000</code>):\n<i>Agar narx ko‘rsatilmasa, <code>0</code> yozing.</i>",
+            cancelKb()
+          );
+        }
+
+        case "PROMO_PRICE": {
+          st.data.price = parseNumber(text, { allowZero: true });
+          st.step = "PROMO_PHOTO";
+          return render(
+            ctx,
+            "🎁 <b>Yangi aksiya (5/5)</b>\n\nAksiya rasmini yuboring 🖼 yoki rasmsiz e'lon qiling:",
+            Markup.inlineKeyboard([
+              [B("⏭ Rasmsiz yuborish", "a:pskip_photo")],
+              [B("❌ Bekor qilish", "a:x")],
+            ])
+          );
+        }
+
+        case "PROMO_PHOTO":
+          return ctx.reply("Iltimos, rasm yuboring 🖼 yoki pastdagi tugmani bosing.", cancelKb());
+
+        // --- Taom qo'shish ---
+        case "ADD_NAME": {
+          if (text.length < 2 || text.length > 100) {
+            throw new Error("Taom nomi 2–100 belgi oralig'ida bo'lsin.");
+          }
+          st.data.name = text;
+          st.step = "ADD_VARIANTS";
+          return render(
+            ctx,
+            "➕ Yangi taom (2/3)\n\nVariantlar va narxlarni kiriting:\n<i>Masalan: Standart=35000, Katta pishloqli=49000\n(yoki bitta narx yozing: 23000)</i>",
+            cancelKb()
+          );
+        }
+
+        case "ADD_VARIANTS": {
+          st.data.variants = parseVariantsText(text);
+          st.step = "ITEM_PHOTO";
+          return render(
+            ctx,
+            "➕ Yangi taom (3/3)\n\nTaom rasmini yuboring 🖼 yoki rasmsiz saqlang:",
+            Markup.inlineKeyboard([
+              [B("⏭ Rasmsiz saqlash", "a:skip_photo")],
+              [B("❌ Bekor qilish", "a:x")],
+            ])
+          );
         }
 
         case "ITEM_PHOTO":
         case "EDIT_PHOTO":
           return ctx.reply("Iltimos, rasm yuboring 🖼 (matn emas).", cancelKb());
+
+        case "EDIT_NAME": {
+          await db.updateMenuItem(st.id, { name: text });
+          const itemId = st.id;
+          states.delete(uid);
+          await ctx.reply("✅ Nomi yangilandi!");
+          return showItem(ctx, itemId);
+        }
+
+        case "EDIT_DESC": {
+          await db.updateMenuItem(st.id, { description: text === "-" ? "" : text });
+          const itemId = st.id;
+          states.delete(uid);
+          await ctx.reply("✅ Tavsif yangilandi!");
+          return showItem(ctx, itemId);
+        }
+
+        case "EDIT_VARIANTS": {
+          const variants = parseVariantsText(text);
+          await db.updateMenuItem(st.id, { variants });
+          const itemId = st.id;
+          states.delete(uid);
+          await ctx.reply("✅ Variantlar va narxlar yangilandi!");
+          return showItem(ctx, itemId);
+        }
 
         case "CAT_NEW":
           await db.addCategory(text);
@@ -693,16 +899,15 @@ function setupAdminHandlers(bot) {
 
         case "CAT_RENAME":
           await db.renameCategory(st.cid, text);
+          const cid = st.cid;
           states.delete(uid);
           await ctx.reply("✅ Kategoriya nomi o‘zgartirildi!");
-          return showCat(ctx, st.cid);
+          return showCat(ctx, cid);
 
         case "SETTING": {
           const f = SETTING_FIELDS[st.field];
           const value =
-            f.type === "num"
-              ? parseNumber(text, { allowZero: true })
-              : text.slice(0, 500);
+            f.type === "num" ? parseNumber(text, { allowZero: true }) : text.slice(0, 1000);
           await db.updateSettings({ [f.key]: value });
           states.delete(uid);
           await ctx.reply("✅ Saqlandi!");
@@ -724,108 +929,53 @@ function setupAdminHandlers(bot) {
     if (!isAdmin(uid)) return next();
 
     const st = states.get(uid);
-    if (!st || (st.step !== "ITEM_PHOTO" && st.step !== "EDIT_PHOTO")) {
-      // Holatsiz rasm + izohda kod = shu kodli atirga rasm biriktirish (ko'p atirga tez rasm qo'shish uchun)
-      const caption = (ctx.message.caption || "").trim();
-      if (!caption) return next();
-      try {
-        const item = await db.getItemByCode(caption);
-        if (!item) return ctx.reply(`❌ “${caption}” kodli atir topilmadi.`);
-        const ps = ctx.message.photo;
-        await db.updatePerfume(item.id, { photo: ps[ps.length - 1].file_id });
-        return ctx.reply(`✅ ${itemTitle(item)} uchun rasm yangilandi.`);
-      } catch (err) {
-        return ctx.reply(`❌ ${err.message}`);
-      }
+    if (!st || !["PROMO_PHOTO", "ITEM_PHOTO", "EDIT_PHOTO"].includes(st.step)) {
+      return next();
     }
 
     const photos = ctx.message.photo;
     const fileId = photos[photos.length - 1].file_id;
 
     try {
-      if (st.step === "ITEM_PHOTO") {
-        return await saveNewItem(ctx, st, fileId);
+      if (st.step === "PROMO_PHOTO") {
+        const promo = await db.savePromotion({ ...st.data, photo: fileId });
+        states.delete(uid);
+        await ctx.reply("⏳ Yangi aksiya foydalanuvchilarga yuborilmoqda...");
+        const res = await broadcastNewPromo(ctx, promo);
+        return ctx.reply(
+          `✅ Yangi aksiya rasmi bilan e'lon qilindi!\n📨 Yuborildi: ${res.sent}/${res.total} ta foydalanuvchiga` +
+            (res.failed ? ` (${res.failed} ta yetmadi)` : ""),
+          getMainMenu(uid)
+        );
       }
 
-      await db.updatePerfume(st.id, { photo: fileId });
+      if (st.step === "ITEM_PHOTO") {
+        return await saveNewMenuItem(ctx, st, fileId);
+      }
+
+      await db.updateMenuItem(st.id, { photo: fileId });
+      const itemId = st.id;
       states.delete(uid);
       await ctx.reply("✅ Rasm yangilandi!");
-      return showItem(ctx, st.id);
+      return showItem(ctx, itemId);
     } catch (err) {
       return ctx.reply(`❌ ${err.message}`, cancelKb());
     }
   });
-
-  bot.command("import", async (ctx) => {
-    if (!isAdmin(ctx.from.id)) return;
-    return showImportPicker(ctx);
-  });
-
-  // ---- Excel katalog qabul qilish ----
-  bot.on("document", async (ctx, next) => {
-    const uid = ctx.from.id;
-    if (!isAdmin(uid)) return next();
-
-    const st = states.get(uid);
-    if (!st || st.step !== "IMPORT") return next();
-
-    const doc = ctx.message.document;
-    if (!/\.xlsx$/i.test(doc.file_name || "")) {
-      return ctx.reply(
-        "Faqat .xlsx fayl kerak. Eski .xls bo‘lsa, Excel’da “Saqlash turi → Excel Workbook (.xlsx)” ni tanlab qayta saqlang.",
-        cancelKb()
-      );
-    }
-    if (doc.file_size > 10 * 1024 * 1024) return ctx.reply("Fayl 10 MB dan katta.", cancelKb());
-
-    await ctx.reply("⏳ Jadval o‘qilmoqda...");
-
-    try {
-      const cat = await db.getCategory(st.cid);
-      if (!cat) throw new Error("Kategoriya topilmadi!");
-
-      const link = await ctx.telegram.getFileLink(doc.file_id);
-      const res = await fetch(link.href);
-      if (!res.ok) throw new Error("Faylni yuklab bo‘lmadi.");
-
-      const parsed = await require("./importer").parseWorkbook(Buffer.from(await res.arrayBuffer()));
-
-      if (!parsed.rows.length) {
-        const why = [...parsed.notes, ...parsed.errors].slice(0, 8).join("\n");
-        return ctx.reply(
-          `❌ Jadvaldan atir topilmadi.\n${why}\n\nKerakli ustunlar: Nomi va Narx (ixtiyoriy: Kod, Brend, Davlat, Hajm...). Tuzatib qayta yuboring.`,
-          cancelKb()
-        );
-      }
-
-      const r = await db.importItems(parsed.rows, cat.name);
-      states.delete(uid);
-
-      const problems = [...parsed.notes, ...parsed.errors, ...r.errors];
-      const list = problems.length
-        ? `\n⚠️ Muammolar: ${problems.length} ta\n${problems.slice(0, 8).join("\n")}${problems.length > 8 ? "\n…" : ""}`
-        : "";
-
-      return ctx.reply(
-        `✅ Import tugadi\n\n🆕 Yangi atirlar: ${r.created}\n🔄 Mavjud atirlar (yangilandi): ${r.updated}${list}\n\n` +
-          "📷 Rasm qo‘shish: rasmni yuboring va izohiga atir kodini yozing (masalan: A34).",
-        getMainMenu(uid)
-      );
-    } catch (err) {
-      console.error("Import xatosi:", err);
-      return ctx.reply(`❌ Import xatosi: ${err.message}`, cancelKb());
-    }
-  });
 }
 
-async function saveNewItem(ctx, st, photo) {
+async function saveNewMenuItem(ctx, st, photo) {
   const cat = await db.getCategory(st.cid);
   if (!cat) throw new Error("Kategoriya topilmadi!");
 
-  const item = await db.savePerfume({ category: cat.name, ...st.data, photo });
+  const item = await db.saveMenuItem({
+    category: cat.name,
+    ...st.data,
+    photo,
+  });
 
   states.delete(ctx.from.id);
-  await ctx.reply(`✅ "${item.name}" qo‘shildi! Mijozlarda shu zahoti ko‘rinadi.`, getMainMenu(ctx.from.id));
+  await ctx.reply(`✅ "${item.name}" menyuga qo‘shildi!`, getMainMenu(ctx.from.id));
   return showItem(ctx, item.id);
 }
 

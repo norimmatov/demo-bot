@@ -2,9 +2,10 @@ const { Markup } = require("telegraf");
 const { isAdmin } = require("./helpers");
 
 const BTN = {
-  CATALOG: "🛍 Katalog",
-  SEARCH: "🔎 Qidirish",
+  MENU: "🍽 Menyu",
+  PROMOS: "🎁 Aksiyalar",
   CART: "🛒 Savat",
+  BRANCHES: "📍 Filiallar",
   ORDERS: "📦 Buyurtmalarim",
   INFO: "📞 Aloqa",
   ADMIN: "⚙️ Admin Panel",
@@ -12,10 +13,22 @@ const BTN = {
   MANUAL: "✍️ Qo‘lda yozib kiritaman",
 };
 
-const MAIN_BUTTONS = [BTN.CATALOG, BTN.SEARCH, BTN.CART, BTN.ORDERS, BTN.INFO, BTN.ADMIN];
+const MAIN_BUTTONS = [
+  BTN.MENU,
+  BTN.PROMOS,
+  BTN.CART,
+  BTN.BRANCHES,
+  BTN.ORDERS,
+  BTN.INFO,
+  BTN.ADMIN,
+];
 
 function getMainMenu(userId) {
-  const rows = [[BTN.CATALOG, BTN.SEARCH], [BTN.CART, BTN.ORDERS], [BTN.INFO]];
+  const rows = [
+    [BTN.MENU, BTN.PROMOS],
+    [BTN.CART, BTN.BRANCHES],
+    [BTN.ORDERS, BTN.INFO],
+  ];
 
   if (isAdmin(userId)) {
     rows.push([BTN.ADMIN]);
